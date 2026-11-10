@@ -439,11 +439,30 @@ button{font:inherit;color:inherit;cursor:pointer}
 .snapshot-detail{max-height:28vh;overflow:auto;margin:10px 0 0;padding:10px 12px;background:var(--code);
   border:1px solid var(--line);border-radius:8px;font:11.5px/1.6 ui-monospace,Consolas,monospace;
   color:var(--dim);white-space:pre-wrap;flex:0 0 auto}
+@media(max-width:1280px){
+  .app{grid-template-columns:230px minmax(0,1fr) 300px}
+  .main{padding:18px 18px 32px}
+  .top-actions{flex-wrap:wrap;justify-content:flex-end;max-width:440px}
+}
 @media(max-width:1100px){
   .studio-box{width:98vw;height:94vh}
   .topo-layout{grid-template-columns:145px minmax(0,1fr) 220px}
   .topo-meta{flex-direction:column}
   .snapshot-row{align-items:flex-start;flex-direction:column}
+}
+@media(max-width:1000px){
+  .app{grid-template-columns:210px minmax(0,1fr)}
+  .ai{display:none}
+  .top{flex-direction:column}
+  .top-actions{max-width:none;justify-content:flex-start}
+}
+@media(max-width:800px){
+  .app{grid-template-columns:1fr;height:auto;min-height:100vh}
+  .side{max-height:42vh;border-right:0;border-bottom:1px solid var(--line)}
+  .topo-layout{grid-template-columns:1fr;grid-template-rows:auto minmax(360px,1fr) auto;overflow:auto}
+  .topo-panel{max-height:180px}
+  .topo-meta{flex-direction:column}
+  .studio-box{height:96vh;padding:14px}
 }
 
 .g-score{display:flex;align-items:baseline;gap:10px;margin:6px 0 16px}

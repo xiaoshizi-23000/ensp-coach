@@ -85,6 +85,11 @@
     return (topo.models || []).find((item) => item.model === model) || {};
   }
 
+  function coordinate(value, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+  }
+
   function defaultName(model) {
     const prefix = model === "PC" ? "PC" : model.startsWith("S") ? "SW" : "R";
     const used = new Set(topo.devices.map((item) => item.name));
@@ -230,8 +235,8 @@
     const node = el("div", "topo-node");
     if (index === topo.selected) node.classList.add("on");
     if (topo.linkFrom === index) node.classList.add("linking");
-    node.style.left = `${device.x || 100}px`;
-    node.style.top = `${device.y || 100}px`;
+    node.style.left = `${coordinate(device.x, 100)}px`;
+    node.style.top = `${coordinate(device.y, 100)}px`;
     const badge = el("div", "topo-node-model", device.model);
     const name = el("b", null, device.name);
     const meta = el("small", null, device.model === "PC" ? (device.ip || "PC") : "console");
@@ -271,13 +276,21 @@
       }
       renderTopoLines();
     };
-    const up = () => {
+    const cleanup = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
+    };
+    const up = () => {
+      cleanup();
       if (!moved) chooseTopoNode(index);
     };
+    const cancel = () => cleanup();
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
   }
 
   function chooseTopoNode(index) {
@@ -299,9 +312,7 @@
     }
     const a = topo.devices[topo.linkFrom];
     const b = topo.devices[index];
-    const exists = topo.links.some((link) => (link.a === a.name && link.b === b.name) ||
-      (link.a === b.name && link.b === a.name));
-    if (!exists) topo.links.push({ a: a.name, b: b.name });
+    if (a && b) topo.links.push({ a: a.name, b: b.name });
     topo.linkFrom = null;
     topo.linking = false;
     $("#topoLinkMode", topo.modal).classList.remove("primary");
@@ -317,10 +328,10 @@
       const b = topo.devices.find((item) => item.name === link.b);
       if (!a || !b) return;
       const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-      line.setAttribute("x1", String(Number(a.x || 0) + 52));
-      line.setAttribute("y1", String(Number(a.y || 0) + 30));
-      line.setAttribute("x2", String(Number(b.x || 0) + 52));
-      line.setAttribute("y2", String(Number(b.y || 0) + 30));
+      line.setAttribute("x1", String(coordinate(a.x, 0) + 52));
+      line.setAttribute("y1", String(coordinate(a.y, 0) + 30));
+      line.setAttribute("x2", String(coordinate(b.x, 0) + 52));
+      line.setAttribute("y2", String(coordinate(b.y, 0) + 30));
       line.setAttribute("class", "topo-line");
       svg.appendChild(line);
     });
@@ -340,9 +351,13 @@
     name.value = device.name;
     name.onchange = () => {
       const value = name.value.trim();
-      if (!/^[A-Za-z][A-Za-z0-9_-]{0,15}$/.test(value)) return notify("设备名必须以字母开头，只含字母数字_-");
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,15}$/.test(value)) {
+        name.value = device.name;
+        return notify("设备名必须以字母开头，只含字母数字_-");
+      }
       const old = device.name;
       if (topo.devices.some((item, index) => index !== topo.selected && item.name === value)) {
+        name.value = device.name;
         return notify("设备名重复");
       }
       topo.links.forEach((link) => {
@@ -397,6 +412,10 @@
       const current = topo.devices[topo.selected];
       topo.links = topo.links.filter((link) => link.a !== current.name && link.b !== current.name);
       topo.devices.splice(topo.selected, 1);
+      topo.linkFrom = null;
+      topo.linking = false;
+      $("#topoLinkMode", topo.modal).classList.remove("primary");
+      $("#topoLinkMode", topo.modal).textContent = "连接两台设备";
       topo.selected = topo.devices.length ? Math.min(topo.selected, topo.devices.length - 1) : -1;
       renderTopology();
     };
@@ -458,7 +477,8 @@
   // Web terminal
   // ---------------------------------------------------------------------
   const terminal = {
-    modal: null, lab: null, socket: null, device: "", history: [], historyIndex: 0
+    modal: null, lab: null, socket: null, device: "", history: [], historyIndex: 0,
+    generation: 0
   };
 
   function ensureTerminalModal() {
@@ -559,6 +579,7 @@
 
   async function connectTerminal(device) {
     if (!terminal.lab || !device) return;
+    const generation = ++terminal.generation;
     closeTerminalSocket();
     terminal.device = device;
     $("#termDevices", terminal.modal).querySelectorAll(".term-device").forEach((button) => {
@@ -569,23 +590,29 @@
     $("#termSend", terminal.modal).disabled = true;
     let token;
     try {
-      token = await window.enspGetToken();
+      token = await window.enspGetToken(true);
     } catch (err) {
-      terminalState("会话失败", true);
-      terminalAppend(err.message || "无法获取本地会话", "term-error");
+      if (generation === terminal.generation) {
+        terminalState("会话失败", true);
+        terminalAppend(err.message || "无法获取本地会话", "term-error");
+      }
       return;
     }
+    if (generation !== terminal.generation || terminal.modal.classList.contains("hidden") || !terminal.lab) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const url = `${scheme}://${location.host}/ws/terminal?token=${encodeURIComponent(token)}` +
       `&lab_id=${encodeURIComponent(terminal.lab.id)}&device=${encodeURIComponent(device)}`;
     const socket = new WebSocket(url);
     terminal.socket = socket;
+    const current = () => generation === terminal.generation && terminal.socket === socket;
     socket.onopen = () => {
+      if (!current()) return;
       terminalState("设备连接中…", false);
       $("#termInput", terminal.modal).disabled = true;
       $("#termSend", terminal.modal).disabled = true;
     };
     socket.onmessage = (event) => {
+      if (!current()) return;
       let data;
       try { data = JSON.parse(event.data); } catch (err) { return; }
       if (data.type === "ready") {
@@ -603,9 +630,11 @@
         terminalState("已断开", true);
       }
     };
-    socket.onerror = () => terminalState("连接失败", true);
+    socket.onerror = () => {
+      if (current()) terminalState("连接失败", true);
+    };
     socket.onclose = () => {
-      if (terminal.socket !== socket) return;
+      if (!current()) return;
       terminal.socket = null;
       terminalState("已断开", true);
       $("#termInput", terminal.modal).disabled = true;
@@ -621,6 +650,7 @@
   }
 
   function closeTerminal() {
+    terminal.generation += 1;
     closeTerminalSocket();
     closeModal(terminal.modal.id);
   }
@@ -638,7 +668,16 @@
   // ---------------------------------------------------------------------
   // Snapshots
   // ---------------------------------------------------------------------
-  const snapshots = { modal: null, lab: null, items: [], busy: false };
+  const snapshots = { modal: null, lab: null, items: [], busy: false, viewingId: "" };
+
+  function setSnapshotBusy(value) {
+    snapshots.busy = value;
+    if (!snapshots.modal) return;
+    snapshots.modal.querySelectorAll("button").forEach((button) => {
+      if (button.hasAttribute("data-close")) return;
+      button.disabled = value || button.dataset.incompatible === "1";
+    });
+  }
 
   function ensureSnapshotModal() {
     if (snapshots.modal) return snapshots.modal;
@@ -667,6 +706,7 @@
     ensureSnapshotModal();
     if (!lab) return notify("先选一个实验");
     snapshots.lab = lab;
+    snapshots.viewingId = "";
     $("#snapLabel", snapshots.modal).value = "";
     $("#snapDetail", snapshots.modal).classList.add("hidden");
     openModal(snapshots.modal.id);
@@ -675,6 +715,7 @@
 
   async function loadSnapshotList() {
     const result = await api(`/api/lab/${encodeURIComponent(snapshots.lab.id)}/snapshots`);
+    if (!result.ok) return notify(result.error || "读取快照失败");
     snapshots.items = result.items || [];
     const box = $("#snapList", snapshots.modal);
     box.innerHTML = "";
@@ -686,11 +727,15 @@
       const row = el("div", "snapshot-row");
       const main = el("div", "snapshot-main");
       main.appendChild(el("b", null, item.label || "未命名快照"));
-      main.appendChild(el("small", null, `${fmtTime(item.at)} · ${item.devices} 台设备${item.variant ? " · " + item.variant : ""}`));
+      main.appendChild(el("small", null,
+        `${fmtTime(item.at)} · ${item.devices} 台设备${item.variant ? " · " + item.variant : ""}` +
+        (item.compatible === false ? " · 拓扑已变化，不能恢复" : "")));
       const actions = el("div", "snapshot-actions");
       const view = el("button", "btn ghost", "查看");
       const restore = el("button", "btn", "恢复");
       const del = el("button", "btn ghost studio-danger", "删除");
+      restore.disabled = item.compatible === false;
+      restore.dataset.incompatible = item.compatible === false ? "1" : "";
       view.onclick = () => viewSnapshot(item.id);
       restore.onclick = () => restoreSnapshot(item);
       del.onclick = () => deleteSnapshot(item);
@@ -711,17 +756,15 @@
     const detail = $("#snapDetail", snapshots.modal);
     detail.textContent = text;
     detail.classList.remove("hidden");
+    snapshots.viewingId = id;
   }
 
   async function captureSnapshot() {
     if (snapshots.busy) return;
-    snapshots.busy = true;
-    const button = $("#snapCapture", snapshots.modal);
-    button.disabled = true;
+    setSnapshotBusy(true);
     const result = await api(`/api/lab/${encodeURIComponent(snapshots.lab.id)}/snapshots`,
       { label: ($("#snapLabel", snapshots.modal).value || "").trim() });
-    snapshots.busy = false;
-    button.disabled = false;
+    setSnapshotBusy(false);
     if (!result.ok) return notify(result.error || "快照失败");
     $("#snapLabel", snapshots.modal).value = "";
     notify("配置快照已保存");
@@ -729,21 +772,35 @@
   }
 
   async function restoreSnapshot(item) {
+    if (snapshots.busy) return;
+    if (item.compatible === false) return notify("快照对应的拓扑或故障变体已经变化，不能恢复");
     if (!confirm(`恢复「${item.label}」？\n\n会逐台重放快照配置，并在恢复前自动保存当前状态。`)) return;
+    setSnapshotBusy(true);
     const result = await api(`/api/lab/${encodeURIComponent(snapshots.lab.id)}/snapshots/${encodeURIComponent(item.id)}/restore`, { confirm: true });
+    setSnapshotBusy(false);
     if (!result.ok) {
       const detail = (result.report || []).map((row) => `${row.dev}: ${row.message}`).join("；");
       return notify((result.error || "恢复失败") + (detail ? "；" + detail : ""));
     }
     const warnings = (result.report || []).reduce((total, row) => total + (row.warnings || []).length, 0);
-    notify("快照已重放，自动留档已生成" + (warnings ? `，${warnings} 条平台默认项已跳过` : ""));
+    const skipped = (result.report || []).reduce((total, row) => total + (row.skippedCount || 0), 0);
+    notify("快照已重放并回读验证" + (warnings ? `，${warnings} 条平台警告` : "") +
+      (skipped ? `，${skipped} 条默认/管理配置已跳过` : ""));
     await loadSnapshotList();
   }
 
   async function deleteSnapshot(item) {
+    if (snapshots.busy) return;
     if (!confirm(`删除快照「${item.label}」？`)) return;
+    setSnapshotBusy(true);
     const result = await api(`/api/lab/${encodeURIComponent(snapshots.lab.id)}/snapshots/${encodeURIComponent(item.id)}/delete`, {});
+    setSnapshotBusy(false);
     if (!result.ok) return notify(result.error || "删除失败");
+    if (snapshots.viewingId === item.id) {
+      snapshots.viewingId = "";
+      $("#snapDetail", snapshots.modal).classList.add("hidden");
+      $("#snapDetail", snapshots.modal).textContent = "";
+    }
     await loadSnapshotList();
   }
 

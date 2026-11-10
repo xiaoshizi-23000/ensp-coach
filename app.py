@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import random
@@ -19,13 +20,24 @@ import ailab
 import doctor as doctor_mod
 import studio
 import terminal_ws
-from ensp_kit import Vrp, build_topo
+from ensp_kit import Vrp, build_topo, device_lock
 from learning import build_review_plan
 from vrp_config import build_expected, compare_config, parse_config
 from vrp_security import clean_command, clean_plan, resource_path, safe_id
 
 SESSION_TOKEN = secrets.token_urlsafe(32)
 JSON_LOCK = threading.RLock()
+LAB_LOCKS = {}
+LAB_LOCKS_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def lab_lock(lab_id):
+    key = str(lab_id or "")
+    with LAB_LOCKS_GUARD:
+        lock = LAB_LOCKS.setdefault(key, threading.RLock())
+    with lock:
+        yield
 
 LABS_DIR = os.path.join(BASE, "labs")
 KB_DIR = os.path.join(BASE, "kb")
@@ -53,15 +65,22 @@ def list_labs():
     for folder, source in ((LABS_DIR, "classic"), (GEN_DIR, "ai")):
         if not os.path.isdir(folder):
             continue
-        files = [f for f in os.listdir(folder) if f.endswith(".json")]
-        files.sort(key=lambda f: -os.path.getmtime(os.path.join(folder, f)) if source == "ai" else f)
-        for fn in files:
+        entries = []
+        for fn in os.listdir(folder):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                entries.append((os.path.getmtime(os.path.join(folder, fn)), fn))
+            except OSError:
+                continue
+        entries.sort(key=lambda item: (-item[0] if source == "ai" else item[1]))
+        for _, fn in entries:
             try:
                 with open(os.path.join(folder, fn), encoding="utf-8") as f:
                     lab = json.load(f)
             except Exception:
                 continue
-            if "id" not in lab or "steps" not in lab:
+            if not isinstance(lab, dict) or "id" not in lab or not isinstance(lab.get("steps"), list):
                 continue
             try:
                 safe_id(lab["id"])
@@ -69,14 +88,15 @@ def list_labs():
                 continue
             out.append({
                 "id": lab["id"],
-                "title": lab["title"],
+                "title": lab.get("title") or lab["id"],
                 "subtitle": lab.get("subtitle", ""),
                 "level": lab.get("level", "入门"),
                 "minutes": lab.get("minutes", 20),
                 "tags": lab.get("tags", []),
                 "steps": len(lab["steps"]),
                 "source": lab.get("source", source),
-                "verified": bool(lab.get("verified", {}).get("ok")),
+                "verified": bool(isinstance(lab.get("verified"), dict)
+                                 and lab["verified"].get("ok")),
                 "syllabus": lab.get("syllabus", []),
                 "mode": lab.get("mode", ""),
                 "variantTitle": lab.get("variant_title", ""),
@@ -359,15 +379,16 @@ def _bad_lines(line, out):
 
 
 def _push_cmds(port, cmds):
-    c = Vrp("127.0.0.1", port, timeout=25)
-    c.open()
-    c.cmd("return", 6)
-    c.cmd("screen-length 0 temporary", 6)
-    bad = []
-    for line in cmds:
-        bad.extend(_bad_lines(str(line).strip(), c.cmd(str(line).strip(), 20)))
-    c.close()
-    return bad
+    with device_lock(port):
+        c = Vrp("127.0.0.1", port, timeout=25)
+        c.open()
+        c.cmd("return", 6)
+        c.cmd("screen-length 0 temporary", 6)
+        bad = []
+        for line in cmds:
+            bad.extend(_bad_lines(str(line).strip(), c.cmd(str(line).strip(), 20)))
+        c.close()
+        return bad
 
 
 def inject_lab(lab):
@@ -478,7 +499,7 @@ def probe(port, timeout=0.5):
 
 def status(lab_id):
     try:
-        st = read_json(state_path(lab_id), None)
+        st = read_state(lab_id)
     except ValueError:
         return {"built": False, "devices": []}
     if not st or not isinstance(st.get("devices"), list):
@@ -492,14 +513,15 @@ def status(lab_id):
 
 
 def console(port, cmds, ready_timeout=25):
-    c = Vrp("127.0.0.1", port, timeout=ready_timeout)
-    c.open()
-    c.cmd("screen-length 0 temporary", 6)
-    outs = []
-    for cmd in cmds:
-        outs.append((cmd, c.cmd(cmd, 30)))
-    c.close()
-    return outs
+    with device_lock(port):
+        c = Vrp("127.0.0.1", port, timeout=ready_timeout)
+        c.open()
+        c.cmd("screen-length 0 temporary", 6)
+        outs = []
+        for cmd in cmds:
+            outs.append((cmd, c.cmd(cmd, 30)))
+        c.close()
+        return outs
 
 
 def hist_path(lab_id):
@@ -632,14 +654,15 @@ def apply_step(lab, step):
             report.append({"dev": dev, "ok": False, "message": "设备没起来"})
             continue
         try:
-            c = Vrp("127.0.0.1", port, timeout=25)
-            c.open()
-            c.cmd("return", 6)
-            c.cmd("screen-length 0 temporary", 6)
-            bad = []
-            for line in cmds:
-                bad.extend(_bad_lines(line, c.cmd(line, 30)))
-            c.close()
+            with device_lock(port):
+                c = Vrp("127.0.0.1", port, timeout=25)
+                c.open()
+                c.cmd("return", 6)
+                c.cmd("screen-length 0 temporary", 6)
+                bad = []
+                for line in cmds:
+                    bad.extend(_bad_lines(line, c.cmd(line, 30)))
+                c.close()
             audit_commands(lab["id"], dev, cmds, "apply", not bad)
             report.append({"dev": dev, "ok": not bad, "message": "" if not bad else "；".join(bad)})
         except Exception as e:
@@ -735,14 +758,15 @@ def ai_apply(lab, step):
             report.append({"dev": dev, "ok": False, "message": "设备没起来", "cmds": cmds})
             continue
         try:
-            c = Vrp("127.0.0.1", port, timeout=25)
-            c.open()
-            c.cmd("return", 6)
-            c.cmd("screen-length 0 temporary", 6)
-            bad = []
-            for line in cmds:
-                bad.extend(_bad_lines(line, c.cmd(line, 30)))
-            c.close()
+            with device_lock(port):
+                c = Vrp("127.0.0.1", port, timeout=25)
+                c.open()
+                c.cmd("return", 6)
+                c.cmd("screen-length 0 temporary", 6)
+                bad = []
+                for line in cmds:
+                    bad.extend(_bad_lines(line, c.cmd(line, 30)))
+                c.close()
             audit_commands(lab["id"], dev, cmds, "ai", not bad)
             report.append({"dev": dev, "ok": not bad, "message": "" if not bad else "；".join(bad),
                            "cmds": cmds})
@@ -764,9 +788,10 @@ def prompt_ready(port, timeout=90):
     while time.time() < end:
         if probe(port):
             try:
-                c = Vrp("127.0.0.1", port, timeout=8)
-                text = c.open()
-                c.close()
+                with device_lock(port):
+                    c = Vrp("127.0.0.1", port, timeout=8)
+                    text = c.open()
+                    c.close()
                 if PROMPT.search((text or "").strip()[-120:]):
                     return True
             except Exception:
@@ -856,11 +881,12 @@ def discover_ports(lab):
             continue
         name = ""
         try:
-            c = Vrp("127.0.0.1", port, timeout=5)
-            c.open()
-            c.cmd("screen-length 0 temporary", 4)
-            out = c.cmd("display current-configuration | include sysname", 8)
-            c.close()
+            with device_lock(port):
+                c = Vrp("127.0.0.1", port, timeout=5)
+                c.open()
+                c.cmd("screen-length 0 temporary", 4)
+                out = c.cmd("display current-configuration | include sysname", 8)
+                c.close()
             m = re.search(r"sysname\s+(\S+)", out)
             if m:
                 name = m.group(1).strip()
@@ -898,15 +924,16 @@ def save_all(lab):
             report.append({"dev": name, "ok": False, "message": "设备没起来"})
             continue
         try:
-            c = Vrp("127.0.0.1", port, timeout=20)
-            c.open()
-            c.cmd("return", 6)
-            out = c.cmd("save", 15)
-            if re.search(r"\(y/n\)|\[Y/N\]", out):
-                out += c.cmd("y", 25)
-            if re.search(r"file name|文件名|\[vrpcfg", out, re.I):
-                out += c.cmd("", 25)
-            c.close()
+            with device_lock(port):
+                c = Vrp("127.0.0.1", port, timeout=20)
+                c.open()
+                c.cmd("return", 6)
+                out = c.cmd("save", 15)
+                if re.search(r"\(y/n\)|\[Y/N\]", out):
+                    out += c.cmd("y", 25)
+                if re.search(r"file name|文件名|\[vrpcfg", out, re.I):
+                    out += c.cmd("", 25)
+                c.close()
             good = bool(re.search(r"successfully|成功|had been saved", out, re.I))
             report.append({"dev": name, "ok": good, "message": "" if good else out.strip()[-120:]})
         except Exception as e:
@@ -1334,28 +1361,39 @@ def collect_snapshot(lab, limit=2200):
     return out
 
 
-def capture_lab_snapshot(lab, label=""):
+def capture_lab_snapshot(lab, label="", protect_ids=None):
     st = read_state(lab["id"])
     if not st:
         return {"ok": False, "error": "还没搭环境，先打开并启动设备"}
-    snap = collect_snapshot(lab, limit=1024 * 1024)
-    console_devices = [d["name"] for d in lab.get("devices", [])
-                       if d.get("model") != "PC"]
-    missing = [name for name in console_devices if not snap.get(name)
-               or str(snap.get(name, "")).startswith("<读不到配置")]
+    console_devices = [d for d in lab.get("devices", []) if d.get("model") != "PC"]
+    snap = {}
+    for device in console_devices:
+        port = st.get("ports", {}).get(device["name"])
+        if not port or not probe(port, 0.3):
+            continue
+        try:
+            _, config = console(port, ["display current-configuration"], 20)[0]
+        except Exception as exc:
+            return {"ok": False, "error": f"{device['name']} 配置读取失败：{exc}"}
+        if len(str(config).encode("utf-8")) > studio.MAX_SNAPSHOT_BYTES:
+            return {"ok": False,
+                    "error": f"{device['name']} 的配置超过 1MB，拒绝保存不完整快照"}
+        snap[device["name"]] = config
+    missing = [device["name"] for device in console_devices
+               if not snap.get(device["name"])]
     if missing:
         return {"ok": False, "error": "这些设备还没启动或配置读取失败：" + "、".join(missing)}
-    configs = {}
-    for name in console_devices:
-        model = next(d["model"] for d in lab["devices"] if d["name"] == name)
-        configs[name] = {"model": model, "config": snap[name]}
+    configs = {device["name"]: {"model": device["model"], "config": snap[device["name"]]}
+               for device in console_devices}
     try:
         item = studio.save_snapshot(WORK_DIR, lab, configs, label=label,
-                                    variant=lab.get("variant_id", ""))
+                                    variant=lab.get("variant_id", ""),
+                                    protect_ids=protect_ids)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "snapshot": {"id": item["id"], "label": item["label"],
-                                     "at": item["at"], "devices": len(item["devices"])}}
+                                     "at": item["at"], "devices": len(item["devices"]),
+                                     "topologyHash": item["topologyHash"]}}
 
 
 def restore_lab_snapshot(lab, snapshot):
@@ -1372,29 +1410,41 @@ def restore_lab_snapshot(lab, snapshot):
         if not port or not probe(port, 0.3):
             report.append({"dev": name, "ok": False, "message": "设备没启动"})
             continue
-        commands = studio.config_commands(info.get("config", ""))
+        try:
+            command_report = studio.config_command_report(info.get("config", ""))
+        except ValueError as exc:
+            report.append({"dev": name, "ok": False, "message": str(exc)})
+            continue
+        commands = command_report["commands"]
         if not commands:
             report.append({"dev": name, "ok": False, "message": "快照里没有可重放的配置"})
             continue
         failures = []
         warnings = []
+        skipped = command_report["skipped"]
         try:
-            c = Vrp("127.0.0.1", port, timeout=25)
-            c.open()
-            c.cmd("return", 6)
-            c.cmd("screen-length 0 temporary", 6)
-            for line in ["system-view"] + commands + ["return"]:
-                out = c.cmd(line, 30)
-                for issue in _bad_lines(line, out):
-                    if studio.restore_issue_is_warning(line, issue):
-                        warnings.append(issue)
-                    else:
-                        failures.append(issue)
-            c.close()
+            with device_lock(port):
+                c = Vrp("127.0.0.1", port, timeout=25)
+                c.open()
+                c.cmd("return", 6)
+                c.cmd("screen-length 0 temporary", 6)
+                for line in ["system-view"] + commands + ["return"]:
+                    out = c.cmd(line, 30)
+                    for issue in _bad_lines(line, out):
+                        if studio.restore_issue_is_warning(line, issue):
+                            warnings.append(issue)
+                        else:
+                            failures.append(issue)
+                _, actual = c.cmd("display current-configuration", 30)
+                c.close()
+            missing = studio.verify_snapshot_config(info.get("config", ""), actual)
+            if missing:
+                failures.extend("恢复后未找到：" + line for line in missing[:10])
             audit_commands(lab["id"], name, commands, "snapshot-restore", not failures)
             report.append({"dev": name, "ok": not failures,
                            "message": "" if not failures else "；".join(failures[:8]),
-                           "warnings": warnings[:8], "commands": len(commands)})
+                           "warnings": warnings[:8], "skipped": skipped[:20],
+                           "skippedCount": len(skipped), "commands": len(commands)})
         except Exception as exc:
             report.append({"dev": name, "ok": False, "message": str(exc)})
         time.sleep(0.5)
@@ -1404,13 +1454,15 @@ def restore_lab_snapshot(lab, snapshot):
 def save_topology_lab(payload):
     existing = get_lab(payload.get("id")) if payload.get("id") else None
     lab = studio.build_sandbox_lab(payload, existing)
-    if existing and existing.get("id") == lab["id"]:
-        for path in (state_path(lab["id"]), os.path.join(WORK_DIR, lab["id"] + ".topo")):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-    write_json(resource_path(GEN_DIR, lab["id"]), lab)
+    with lab_lock(lab["id"]):
+        write_json(resource_path(GEN_DIR, lab["id"]), lab)
+        if existing and existing.get("id") == lab["id"]:
+            for path in (state_path(lab["id"]),
+                         resource_path(WORK_DIR, lab["id"], ".topo")):
+                try:
+                    os.remove(path)
+                except (OSError, ValueError):
+                    pass
     return {"ok": True, "lab": public_lab(lab)}
 
 
@@ -1867,15 +1919,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "models": studio.capabilities()})
         m = re.fullmatch(r"/api/lab/([^/]+)/snapshots", path)
         if m:
+            lab = get_lab(m.group(1))
+            if not lab:
+                return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
             try:
-                items = studio.list_snapshots(WORK_DIR, m.group(1))
+                items = studio.list_snapshots(WORK_DIR, lab["id"])
             except ValueError:
                 return self.send_json({"ok": False, "error": "实验 ID 无效"}, 400)
+            current_hash = studio.topology_hash(lab)
+            for item in items:
+                item["compatible"] = item.get("topologyHash") == current_hash
             return self.send_json({"ok": True, "items": items})
         m = re.fullmatch(r"/api/lab/([^/]+)/snapshots/([^/]+)", path)
         if m:
+            lab = get_lab(m.group(1))
+            if not lab:
+                return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
             try:
-                item = studio.load_snapshot(WORK_DIR, m.group(1), m.group(2))
+                item = studio.load_snapshot(WORK_DIR, lab["id"], m.group(2))
             except ValueError:
                 item = None
             return self.send_json(item) if item else self.send_json(
@@ -2007,20 +2068,40 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/topology/save":
             try:
                 return self.send_json(save_topology_lab(data))
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 return self.send_json({"ok": False, "error": str(exc)}, 400)
 
         if path == "/api/sandbox/import":
+            imported_id = ""
             try:
                 raw = studio.decode_base64(str(data.get("data") or ""))
                 lab, snapshots = studio.read_import_package(raw)
-                write_json(resource_path(GEN_DIR, lab["id"]), lab)
+                imported_id = lab["id"]
                 for item in snapshots:
                     studio.save_snapshot(WORK_DIR, lab, item.get("devices") or {},
                                          label=item.get("label", ""),
                                          variant=item.get("variant", ""))
-            except (ValueError, TypeError) as exc:
-                return self.send_json({"ok": False, "error": str(exc)}, 400)
+                write_json(resource_path(GEN_DIR, lab["id"]), lab)
+            except (ValueError, TypeError, OverflowError, OSError) as exc:
+                if imported_id:
+                    folder = studio.snapshots_dir(WORK_DIR, imported_id)
+                    if os.path.isdir(folder):
+                        for name in os.listdir(folder):
+                            try:
+                                os.remove(os.path.join(folder, name))
+                            except OSError:
+                                pass
+                        try:
+                            os.rmdir(folder)
+                        except OSError:
+                            pass
+                    try:
+                        os.remove(resource_path(GEN_DIR, imported_id))
+                    except (OSError, ValueError):
+                        pass
+                status = 500 if isinstance(exc, OSError) else 400
+                message = ("写入沙箱失败：" if status == 500 else "") + str(exc)
+                return self.send_json({"ok": False, "error": message}, status)
             return self.send_json({"ok": True, "lab": public_lab(lab),
                                    "snapshots": len(snapshots)})
 
@@ -2029,7 +2110,9 @@ class Handler(BaseHTTPRequestHandler):
             lab = get_lab(m.group(1))
             if not lab:
                 return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
-            return self.send_json(capture_lab_snapshot(lab, str(data.get("label") or "")))
+            with lab_lock(lab["id"]):
+                result = capture_lab_snapshot(lab, str(data.get("label") or ""))
+            return self.send_json(result)
 
         m = re.fullmatch(r"/api/lab/([^/]+)/snapshots/([^/]+)/restore", path)
         if m:
@@ -2044,21 +2127,29 @@ class Handler(BaseHTTPRequestHandler):
                 item = None
             if not item:
                 return self.send_json({"ok": False, "error": "没有这个快照"}, 404)
-            backup = capture_lab_snapshot(lab, "恢复前自动快照")
-            if not backup.get("ok"):
-                return self.send_json({"ok": False,
-                                       "error": "恢复前无法自动留档：" + backup.get("error", "")})
-            result = restore_lab_snapshot(lab, item)
-            result["backup"] = backup.get("snapshot")
+            with lab_lock(lab["id"]):
+                backup = capture_lab_snapshot(lab, "恢复前自动快照",
+                                              protect_ids=[m.group(2)])
+                if not backup.get("ok"):
+                    return self.send_json({"ok": False,
+                                           "error": "恢复前无法自动留档：" + backup.get("error", "")})
+                result = restore_lab_snapshot(lab, item)
+                result["backup"] = backup.get("snapshot")
             return self.send_json(result)
 
         m = re.fullmatch(r"/api/lab/([^/]+)/snapshots/([^/]+)/delete", path)
         if m:
+            lab = get_lab(m.group(1))
+            if not lab:
+                return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
             try:
-                removed = studio.delete_snapshot(WORK_DIR, m.group(1), m.group(2))
+                with lab_lock(lab["id"]):
+                    removed = studio.delete_snapshot(WORK_DIR, lab["id"], m.group(2))
             except ValueError:
                 removed = False
-            return self.send_json({"ok": removed, "error": "" if removed else "没有这个快照"})
+            if not removed:
+                return self.send_json({"ok": False, "error": "没有这个快照"}, 404)
+            return self.send_json({"ok": True})
 
         if path == "/api/config":
             cfg_path = os.path.join(BASE, "config.json")
@@ -2143,20 +2234,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
             action = parts[3] if len(parts) > 3 else ""
             if action == "build":
-                st, opened = build(lab)
-                active = get_lab(lab["id"]) or lab
+                with lab_lock(lab["id"]):
+                    st, opened = build(lab)
+                    active = get_lab(lab["id"]) or lab
                 return self.send_json({"ok": True, "opened": opened,
                                        "lab": public_lab(active), **st})
             if action == "reset":
-                try:
-                    os.remove(state_path(lab["id"]))
-                except FileNotFoundError:
-                    pass
-                if data.get("progress"):
+                with lab_lock(lab["id"]):
                     try:
-                        os.remove(progress_path(lab["id"]))
+                        os.remove(state_path(lab["id"]))
                     except FileNotFoundError:
                         pass
+                    if data.get("progress"):
+                        try:
+                            os.remove(progress_path(lab["id"]))
+                        except FileNotFoundError:
+                            pass
                 return self.send_json({"ok": True})
             if action == "inject":
                 return self.send_json(inject_lab(lab))
@@ -2181,25 +2274,26 @@ class Handler(BaseHTTPRequestHandler):
             if action == "delete":
                 if lab.get("source") not in ("ai", "user") and not lab.get("sandbox"):
                     return self.send_json({"ok": False, "error": "内置实验不能删"})
-                for p in (resource_path(GEN_DIR, lab["id"]), state_path(lab["id"]),
-                          progress_path(lab["id"]), hist_path(lab["id"]),
-                          os.path.join(WORK_DIR, lab["id"] + ".topo")):
-                    try:
-                        os.remove(p)
-                    except (OSError, ValueError):
-                        pass
-                folder = studio.snapshots_dir(WORK_DIR, lab["id"])
-                if os.path.isdir(folder):
-                    for name in os.listdir(folder):
+                with lab_lock(lab["id"]):
+                    for p in (resource_path(GEN_DIR, lab["id"]), state_path(lab["id"]),
+                              progress_path(lab["id"]), hist_path(lab["id"]),
+                              resource_path(WORK_DIR, lab["id"], ".topo")):
                         try:
-                            os.remove(os.path.join(folder, name))
+                            os.remove(p)
+                        except (OSError, ValueError):
+                            pass
+                    folder = studio.snapshots_dir(WORK_DIR, lab["id"])
+                    if os.path.isdir(folder):
+                        for name in os.listdir(folder):
+                            try:
+                                os.remove(os.path.join(folder, name))
+                            except OSError:
+                                pass
+                        try:
+                            os.rmdir(folder)
                         except OSError:
                             pass
-                    try:
-                        os.rmdir(folder)
-                    except OSError:
-                        pass
-                JOBS.pop(lab["id"], None)
+                    JOBS.pop(lab["id"], None)
                 return self.send_json({"ok": True})
             if action == "step" and len(parts) >= 6:
                 step = next((s for s in lab["steps"] if s["id"] == parts[4]), None)

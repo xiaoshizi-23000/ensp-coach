@@ -22,10 +22,23 @@ class CommandPolicyTests(unittest.TestCase):
 
     def test_rejects_destructive_commands(self):
         for command in ("reboot", "reset saved-configuration", "clear ip route-table",
-                        "delete flash:/vrpcfg.zip", "undo all"):
+                        "delete flash:/vrpcfg.zip", "undo all", "schedule reboot at 23:00",
+                        "startup saved-configuration vrpcfg.zip"):
             with self.subTest(command=command):
                 with self.assertRaises(ValueError):
                     clean_command(command)
+
+    def test_rejects_destructive_abbreviations(self):
+        for command in ("reb", "rebo", "res saved-configuration", "del flash:/vrpcfg.zip",
+                        "for flash:", "rest vrpcfg.zip", "cl ip route-table", "u all"):
+            with self.subTest(command=command):
+                with self.assertRaises(ValueError):
+                    clean_command(command)
+
+    def test_allows_safe_abbreviations(self):
+        for command in ("ret", "int g0/0/0", "dis clock", "clo timezone UTC add 08:00:00"):
+            with self.subTest(command=command):
+                self.assertEqual(clean_command(command), command)
 
     def test_allows_normal_undo(self):
         self.assertEqual(clean_command("undo shutdown"), "undo shutdown")

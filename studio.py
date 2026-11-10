@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import io
 import ipaddress
 import json
@@ -10,6 +11,7 @@ import uuid
 import zipfile
 
 from ensp_kit import MODELS, port_index
+from vrp_config import normalize_line
 from vrp_security import clean_command, clean_plan, resource_path, safe_id
 
 SCHEMA_VERSION = 1
@@ -36,6 +38,43 @@ def _ports_for(model):
     if model == "PC":
         return ["GE0/0/0"]
     return []
+
+
+def topology_hash(lab):
+    devices = []
+    for device in sorted(lab.get("devices") or [], key=lambda item: item.get("name", "")):
+        devices.append({
+            "name": device.get("name", ""),
+            "model": device.get("model", ""),
+            "ip": device.get("ip", ""),
+            "mask": device.get("mask", ""),
+            "gateway": device.get("gateway", ""),
+        })
+    links = []
+    for link in lab.get("links") or []:
+        endpoints = sorted([
+            (link.get("a", ""), link.get("aPort", "")),
+            (link.get("b", ""), link.get("bPort", "")),
+        ])
+        links.append(endpoints)
+    links.sort()
+    payload = {
+        "variant": lab.get("variant_id", "") or "",
+        "devices": devices,
+        "links": links,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _bounded_int(value, default, low, high):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(low, min(int(number), high))
 
 
 def capabilities():
@@ -105,7 +144,6 @@ def validate_topology(devices, links):
         cleaned_devices.append(device)
 
     cleaned_links = []
-    seen_pairs = set()
     for index, item in enumerate(links):
         if not isinstance(item, dict):
             errors.append(f"第 {index + 1} 条链路不是对象")
@@ -117,11 +155,6 @@ def validate_topology(devices, links):
         if a == b:
             errors.append(f"第 {index + 1} 条链路不能连接设备自身")
             continue
-        pair = tuple(sorted((a, b)))
-        if pair in seen_pairs:
-            errors.append(f"{a} 和 {b} 之间重复连线")
-            continue
-        seen_pairs.add(pair)
         link = {"a": a, "b": b}
         for side, port_key in (("a", "aPort"), ("b", "bPort")):
             dev_name = link[side]
@@ -186,7 +219,7 @@ def build_sandbox_lab(payload, existing=None):
         "title": title,
         "subtitle": _text(payload.get("subtitle") or "自定义拓扑沙箱", 120),
         "level": _text(payload.get("level") or "入门", 12),
-        "minutes": max(1, min(int(payload.get("minutes") or 20), 600)),
+        "minutes": _bounded_int(payload.get("minutes"), 20, 1, 600),
         "tags": ["自定义", "沙箱"],
         "intro": "浏览器创建的自定义拓扑。设备启动后可用 Web 终端配置，也可使用快照保存状态。",
         "devices": devices,
@@ -230,14 +263,19 @@ def _sanitize_checks(items, names):
             raise ValueError("检查点缺 expect")
         if not clean.get("expect") and not clean.get("expect_any"):
             raise ValueError("检查点期望值为空")
-        for key in ("timeout", "attempts", "retry_wait"):
+        for key, low, high in (("timeout", 1, 300), ("attempts", 1, 6), ("retry_wait", 0, 15)):
             if key in item:
-                try:
-                    clean[key] = float(item[key]) if key == "retry_wait" else int(item[key])
-                except (TypeError, ValueError):
-                    pass
+                clean[key] = _bounded_int(item[key], 3, low, high)
         out.append(clean)
     return out
+
+
+def _sanitize_plan(plan, names):
+    cleaned = clean_plan(plan or {})
+    unknown = sorted(set(cleaned) - set(names))
+    if unknown:
+        raise ValueError("命令计划引用了不存在的设备：" + "、".join(unknown))
+    return cleaned
 
 
 def _sanitize_steps(steps, names):
@@ -255,7 +293,7 @@ def _sanitize_steps(steps, names):
             "hints": [_text(x, 5000) for x in (step.get("hints") or []) if str(x)][:10],
             "check": _sanitize_checks(step.get("check"), names),
             "keep": _sanitize_checks(step.get("keep"), names),
-            "apply": clean_plan(step.get("apply") or {}),
+            "apply": _sanitize_plan(step.get("apply"), names),
         }
         out.append(clean)
     return out
@@ -274,7 +312,7 @@ def sanitize_import_lab(data):
         "title": _text(data.get("title") or "导入实验", 40) or "导入实验",
         "subtitle": _text(data.get("subtitle"), 120),
         "level": _text(data.get("level") or "入门", 12),
-        "minutes": max(1, min(int(data.get("minutes") or 20), 600)),
+        "minutes": _bounded_int(data.get("minutes"), 20, 1, 600),
         "tags": [_text(x, 30) for x in (data.get("tags") or []) if str(x)][:8],
         "intro": _text(data.get("intro"), 4000),
         "symptom": _text(data.get("symptom"), 2000),
@@ -282,6 +320,8 @@ def sanitize_import_lab(data):
         "links": links,
         "steps": steps,
         "mode": "troubleshoot" if data.get("mode") == "troubleshoot" else "sandbox",
+        "variant_id": _text(data.get("variant_id"), 80),
+        "variant_title": _text(data.get("variant_title"), 120),
         "sandbox": bool(data.get("sandbox")),
         "source": "user",
         "txttips": [],
@@ -289,39 +329,58 @@ def sanitize_import_lab(data):
     }
     if lab["mode"] == "troubleshoot":
         try:
-            lab["base"] = clean_plan(data.get("base") or {})
-            lab["inject"] = clean_plan(data.get("inject") or {})
+            lab["base"] = _sanitize_plan(data.get("base"), names)
+            lab["inject"] = _sanitize_plan(data.get("inject"), names)
         except ValueError as exc:
-            raise ValueError("故障注入命令不安全：" + str(exc))
+            raise ValueError("故障注入配置无效：" + str(exc))
     return lab
 
 
-def validate_snapshot(obj, lab):
+def validate_snapshot(obj, lab, require_topology=True):
     if not isinstance(obj, dict):
         raise ValueError("快照格式无效")
-    devices = {d["name"]: d for d in lab.get("devices", [])}
+    expected = {d["name"]: d["model"] for d in lab.get("devices", [])
+                if MODELS.get(d.get("model"), {}).get("console")}
     configs = obj.get("devices")
     if not isinstance(configs, dict) or not configs:
         raise ValueError("快照没有设备配置")
+    provided = set(configs)
+    missing = sorted(set(expected) - provided)
+    extra = sorted(provided - set(expected))
+    if missing or extra:
+        detail = []
+        if missing:
+            detail.append("缺少 " + "、".join(missing))
+        if extra:
+            detail.append("多出 " + "、".join(extra))
+        raise ValueError("快照设备与当前拓扑不一致：" + "；".join(detail))
+    if require_topology:
+        stored_hash = str(obj.get("topologyHash") or "")
+        if not stored_hash:
+            raise ValueError("旧快照没有拓扑绑定信息，请重新创建快照")
+        if stored_hash != topology_hash(lab):
+            raise ValueError("快照的拓扑、设备型号或故障变体与当前实验不一致")
     clean = {}
     for name, value in configs.items():
-        if name not in devices or not devices[name].get("model"):
-            continue
         if isinstance(value, dict):
             text = value.get("config", "")
+            stored_model = str(value.get("model") or "")
+            if stored_model and stored_model != expected[name]:
+                raise ValueError(f"{name} 的型号已从 {stored_model} 变为 {expected[name]}")
         else:
             text = value
         text = str(text)
         if len(text.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
             raise ValueError(f"{name} 的配置超过 1MB")
-        clean[name] = {"model": devices[name]["model"], "config": text}
-    if not clean:
-        raise ValueError("快照中没有可恢复的设备")
+        clean[name] = {"model": expected[name], "config": text}
     return clean
 
 
 def zip_bytes(lab, snapshots):
     buf = io.BytesIO()
+    current_hash = topology_hash(lab)
+    snapshots = [item for item in snapshots
+                 if isinstance(item, dict) and item.get("topologyHash") == current_hash]
     manifest = {
         "format": "ensp-coach-sandbox",
         "schemaVersion": SCHEMA_VERSION,
@@ -364,6 +423,8 @@ def _read_import_zip(zf):
     names = zf.namelist()
     if len(names) > 64:
         raise ValueError("沙箱文件条目过多")
+    if len(names) != len(set(names)):
+        raise ValueError("沙箱包含重复条目")
     total = 0
     for info in zf.infolist():
         normalized = info.filename.replace("\\", "/")
@@ -373,25 +434,45 @@ def _read_import_zip(zf):
         if info.file_size > MAX_IMPORT_BYTES or total > MAX_IMPORT_BYTES * 2:
             raise ValueError("沙箱解压后过大")
     try:
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+    except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("沙箱缺少有效的 manifest.json") from exc
+    if (not isinstance(manifest, dict)
+            or manifest.get("format") != "ensp-coach-sandbox"
+            or manifest.get("schemaVersion") != SCHEMA_VERSION):
+        raise ValueError("沙箱版本或格式不受支持")
+    try:
         lab_data = json.loads(zf.read("lab.json").decode("utf-8"))
     except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("沙箱缺少有效的 lab.json") from exc
     lab = sanitize_import_lab(lab_data)
     snapshots = []
+    snapshot_ids = set()
     for name in names:
         if not re.fullmatch(r"snapshots/[A-Za-z0-9_-]{1,128}\.json", name):
             continue
         try:
             item = json.loads(zf.read(name).decode("utf-8"))
             clean = validate_snapshot(item, lab)
-        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
-            continue
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"沙箱快照 {name} 无效：{exc}") from exc
+        snapshot_id = safe_id(item.get("id") or os.path.splitext(os.path.basename(name))[0])
+        if snapshot_id in snapshot_ids:
+            raise ValueError("沙箱包含重复快照 ID")
+        snapshot_ids.add(snapshot_id)
+        try:
+            snapshot_at = float(item.get("at") or time.time())
+        except (TypeError, ValueError, OverflowError):
+            snapshot_at = time.time()
+        if not math.isfinite(snapshot_at):
+            snapshot_at = time.time()
         snapshots.append({
             "schemaVersion": SCHEMA_VERSION,
-            "id": safe_id(item.get("id") or os.path.splitext(os.path.basename(name))[0]),
+            "id": snapshot_id,
             "label": _text(item.get("label") or "导入快照", 80),
-            "at": float(item.get("at") or time.time()),
+            "at": snapshot_at,
             "variant": _text(item.get("variant"), 80),
+            "topologyHash": item.get("topologyHash", ""),
             "devices": clean,
         })
     return lab, snapshots[:MAX_SNAPSHOTS]
@@ -416,31 +497,49 @@ def snapshot_path(work_dir, lab_id, snapshot_id):
     return resource_path(snapshots_dir(work_dir, lab_id), snapshot_id)
 
 
-def save_snapshot(work_dir, lab, configs, label="", variant=""):
-    clean = validate_snapshot({"devices": configs}, lab)
+def save_snapshot(work_dir, lab, configs, label="", variant="", protect_ids=None):
+    clean = validate_snapshot({"devices": configs}, lab, require_topology=False)
     snapshot_id = "snap-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     item = {
         "schemaVersion": SCHEMA_VERSION,
         "id": snapshot_id,
         "label": _text(label or "手动快照", 80),
         "at": time.time(),
-        "variant": _text(variant, 80),
+        "variant": _text(variant or lab.get("variant_id", ""), 80),
+        "topologyHash": topology_hash(lab),
         "devices": clean,
     }
     folder = snapshots_dir(work_dir, lab["id"])
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, snapshot_id + ".json"), "w", encoding="utf-8") as f:
-        json.dump(item, f, ensure_ascii=False, indent=2)
-    _prune_snapshots(folder)
+    target = os.path.join(folder, snapshot_id + ".json")
+    temp = target + f".{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+    try:
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(item, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, target)
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
+    protected = set()
+    for value in protect_ids or []:
+        try:
+            protected.add(os.path.realpath(snapshot_path(work_dir, lab["id"], value)))
+        except ValueError:
+            continue
+    _prune_snapshots(folder, protected)
     return item
 
 
-def _prune_snapshots(folder):
+def _prune_snapshots(folder, protected=None):
+    protected = protected or set()
     files = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".json")]
     if len(files) <= MAX_SNAPSHOTS:
         return
     files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    for path in files[MAX_SNAPSHOTS:]:
+    removable = [path for path in files if os.path.realpath(path) not in protected]
+    for path in removable[MAX_SNAPSHOTS - len(protected):]:
         try:
             os.remove(path)
         except OSError:
@@ -476,6 +575,7 @@ def list_snapshots(work_dir, lab_id):
             "label": item.get("label", ""),
             "at": item.get("at", 0),
             "variant": item.get("variant", ""),
+            "topologyHash": item.get("topologyHash", ""),
             "devices": len(item.get("devices") or {}),
         })
     out.sort(key=lambda x: x.get("at", 0), reverse=True)
@@ -545,9 +645,19 @@ def clean_config_output(text, device=""):
                      if line.strip() != "#" and line.strip().lower() != "return")
 
 
-def config_commands(config_text):
+MAX_RESTORE_COMMANDS = 500
+VERIFY_CONFIG_RE = re.compile(
+    r"^(?:sysname\s+|ip\s+route-static\s+|ip\s+address\s+|ospf\s+\d+|area\s+\S+|"
+    r"network\s+\S+|bgp\s+\d+|peer\s+\S+|vlan\s+\S+|"
+    r"port\s+(?:link-type|default|trunk)\s+|acl\s+\S+|rule\s+\d+|nat\s+\S+|"
+    r"route-policy\s+\S+|traffic\s+\S+|qos\s+\S+|ipv4-family(?:\s|$)|"
+    r"isis\s+|rip\s+\d+|description\s+)", re.I)
+
+
+def _config_entries(config_text, skipped=None):
     entries = []
-    skip_block = False
+    skip_ui_indent = None
+    skipped = skipped if skipped is not None else []
     for raw in _config_lines(config_text):
         indentation = len(raw) - len(raw.lstrip(" \t"))
         indentation += raw[:indentation].count("\t") * 3
@@ -556,23 +666,34 @@ def config_commands(config_text):
             continue
         if value == "#":
             entries.append(("break", None, None))
-            skip_block = False
+            skip_ui_indent = None
             continue
-        if skip_block:
-            continue
-        if value.lower().startswith("user-interface "):
-            skip_block = True
+        if skip_ui_indent is not None:
+            if indentation > skip_ui_indent:
+                skipped.append({"line": value, "reason": "管理入口配置不重放"})
+                continue
+            skip_ui_indent = None
+        if value.lower().startswith("user-interface"):
+            skip_ui_indent = indentation
+            skipped.append({"line": value, "reason": "管理入口配置不重放"})
             continue
         if value.lower() in ("return", "quit", "system-view"):
             continue
-        if RESTORE_SKIP_RE.match(value):
+        if RESTORE_SKIP_RE.match(value) or OPTIONAL_RESTORE_RE.match(value):
+            skipped.append({"line": value, "reason": "平台默认或只读配置"})
             continue
         try:
             value = clean_command(value)
-        except ValueError:
+        except ValueError as exc:
+            skipped.append({"line": value, "reason": str(exc)})
             continue
         entries.append(("command", indentation, value))
+    return entries
 
+
+def config_command_report(config_text):
+    skipped = []
+    entries = _config_entries(config_text, skipped)
     command_indents = [indent for kind, indent, _ in entries if kind == "command"]
     base_indent = min(command_indents) if command_indents else 0
     commands = []
@@ -608,7 +729,38 @@ def config_commands(config_text):
         commands.append(value)
         if is_view:
             levels.append(indentation)
-    return commands
+    if len(commands) > MAX_RESTORE_COMMANDS:
+        raise ValueError(f"快照重放命令超过 {MAX_RESTORE_COMMANDS} 条，已拒绝执行")
+    return {"commands": commands, "skipped": skipped}
+
+
+def config_commands(config_text):
+    return config_command_report(config_text)["commands"]
+
+
+def verify_snapshot_config(config_text, actual_text):
+    required = []
+    skip_ui_indent = None
+    for raw in _config_lines(config_text):
+        indentation = len(raw) - len(raw.lstrip(" \t"))
+        value = raw.strip()
+        if value == "#":
+            skip_ui_indent = None
+            continue
+        if skip_ui_indent is not None:
+            if indentation > skip_ui_indent:
+                continue
+            skip_ui_indent = None
+        if value.lower().startswith("user-interface"):
+            skip_ui_indent = indentation
+            continue
+        if RESTORE_SKIP_RE.match(value) or OPTIONAL_RESTORE_RE.match(value):
+            continue
+        if VERIFY_CONFIG_RE.match(value):
+            required.append(normalize_line(value))
+    actual = {normalize_line(line.strip()) for line in _config_lines(actual_text)
+              if line.strip() not in ("#", "!")}
+    return [line for line in dict.fromkeys(required) if line not in actual]
 
 
 def prepare_snapshot_config(configs):

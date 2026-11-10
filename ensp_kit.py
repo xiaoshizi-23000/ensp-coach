@@ -1,12 +1,29 @@
 import argparse
 import codecs
+import contextlib
 import json
 import os
 import re
 import socket
+import threading
 import time
 import uuid
 import xml.sax.saxutils as sx
+
+_DEVICE_LOCKS = {}
+_DEVICE_LOCKS_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def device_lock(port):
+    try:
+        key = int(port)
+    except (TypeError, ValueError):
+        key = 0
+    with _DEVICE_LOCKS_GUARD:
+        lock = _DEVICE_LOCKS.setdefault(key, threading.RLock())
+    with lock:
+        yield
 
 MODELS = {
     "AR1220": {
@@ -187,6 +204,21 @@ def build_topo(lab, base_port=2000):
 
 
 PROMPT = re.compile(r"[<\[][^<>\r\n\[\]]{1,60}[>\]]\s*$")
+INTERACTIVE = re.compile(
+    r"(?:\[[Yy]/[Nn]\]|\([Yy]/[Nn]\)|Password:\s*$|Username:\s*$|"
+    r"press any key to log on|continue\?\s*$)", re.I | re.M)
+
+
+class VrpError(RuntimeError):
+    pass
+
+
+class VrpTimeout(VrpError):
+    pass
+
+
+class VrpClosed(VrpError):
+    pass
 
 
 def strip_iac(raw):
@@ -232,41 +264,46 @@ class Vrp:
         return text
 
     def _drain(self):
+        end = time.time() + 2.0
         self.s.settimeout(0.15)
         try:
-            while self.s.recv(4096):
-                pass
-        except (socket.timeout, OSError):
+            while time.time() < end:
+                chunk = self.s.recv(4096)
+                if not chunk:
+                    raise VrpClosed("console 连接已关闭")
+        except socket.timeout:
             pass
+        except OSError as exc:
+            raise VrpClosed(f"console 连接失败：{exc}") from exc
         self.buf = ""
         self._dec.reset()
 
     def read(self, timeout):
-        end = time.time() + timeout
-        idle = time.time()
+        end = time.time() + max(0.1, float(timeout))
         while time.time() < end:
             self.s.settimeout(min(0.25, max(0.05, end - time.time())))
             try:
                 chunk = self.s.recv(4096)
             except socket.timeout:
-                chunk = b""
-            except OSError:
-                break
-            if chunk:
-                self.buf += self._dec.decode(strip_iac(chunk))
-                idle = time.time()
-                if "---- More ----" in self.buf:
-                    self.s.sendall(b" ")
-                    self.buf = self.buf.replace("---- More ----", "")
                 continue
+            except OSError as exc:
+                raise VrpClosed(f"console 连接失败：{exc}") from exc
+            if not chunk:
+                raise VrpClosed("console 连接被设备关闭")
+            self.buf += self._dec.decode(strip_iac(chunk))
+            if len(self.buf) > 4 * 1024 * 1024:
+                self.buf = ""
+                raise VrpError("单条命令输出超过 4MB，已停止读取")
+            if "---- More ----" in self.buf:
+                self.s.sendall(b" ")
+                self.buf = self.buf.replace("---- More ----", "")
             tail = self.buf.rstrip()
-            if tail and PROMPT.search(tail[-120:]):
-                break
-            # ping / tracert 这类命令输出是每隔一秒来一行，1.2 秒太短会截断，等久一点
-            if tail and time.time() - idle > 2.5:
-                break
-        text, self.buf = self.buf, ""
-        return text
+            if tail and (PROMPT.search(tail[-120:]) or INTERACTIVE.search(tail[-300:])):
+                text, self.buf = self.buf, ""
+                return text
+        partial, self.buf = self.buf, ""
+        raise VrpTimeout(f"console 在 {timeout:g} 秒内没有回到提示符"
+                         + ("，已收到部分输出" if partial.strip() else ""))
 
     def cmd(self, line, timeout=60):
         self._drain()

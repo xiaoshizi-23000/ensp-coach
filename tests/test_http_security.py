@@ -84,6 +84,14 @@ class LocalApiSecurityTests(unittest.TestCase):
         status, _ = self.request("GET", "/../config.json")
         self.assertEqual(status, 404)
 
+    def test_missing_lab_snapshot_routes_return_404(self):
+        for path in ("/api/lab/no-such-lab/snapshots",
+                     "/api/lab/no-such-lab/snapshots/no-such-snapshot"):
+            with self.subTest(path=path):
+                status, data = self.request("GET", path)
+                self.assertEqual(status, 404)
+                self.assertFalse(data.get("ok"))
+
     def test_pages_and_readonly_routes_are_served(self):
         paths = ("/", "/client.js", "/studio.js", "/api/labs", "/api/review", "/api/course",
                  "/api/topology/capabilities", "/api/lab/tr-route/snapshots",

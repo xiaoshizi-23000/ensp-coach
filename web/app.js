@@ -2,7 +2,8 @@ const S = {
   labs: [], lab: null, stepId: null, progress: { done: [] },
   built: false, ai: false, aiCloud: true, aiPrivacy: "secrets",
   hintLevel: 0, history: [], lastOutput: "", poll: null, busy: false,
-  exam: { items: [] }, calibrated: false, streaming: false, streamController: null
+  exam: { items: [] }, calibrated: false, streaming: false, streamController: null,
+  selectSeq: 0, statusSeq: 0, buildTimer: null, genTimer: null, genSeq: 0
 };
 
 const $ = (s) => document.querySelector(s);
@@ -167,6 +168,7 @@ function renderLabs() {
 
 async function refreshLabs() {
   const r = await api("/api/labs");
+  if (!r.ok) return toast(r.error || "实验列表加载失败");
   S.labs = r.labs || [];
   syncAiStatus(r);
   renderLabs();
@@ -178,16 +180,34 @@ async function delLab(id, ev) {
   const r = await api("/api/lab/" + id + "/delete", {});
   if (!r.ok) return toast(r.error || "删除失败");
   const wasCurrent = S.lab && S.lab.id === id;
-  S.lab = null;
+  if (wasCurrent) {
+    S.lab = null;
+    S.selectSeq += 1;
+    S.statusSeq += 1;
+    if (S.buildTimer) { clearTimeout(S.buildTimer); S.buildTimer = null; }
+  }
   await refreshLabs();
-  if (wasCurrent && S.labs.length) selectLab(S.labs[0].id);
+  if (wasCurrent) {
+    if (S.labs.length) await selectLab(S.labs[0].id);
+    else {
+      $("#stepCard").classList.add("hidden");
+      $("#empty").classList.remove("hidden");
+      $("#labTitle").textContent = "选一个实验开始";
+      $("#labSub").textContent = "左边挑一个，然后点右上角「一键搭建」";
+      $("#devices").innerHTML = "";
+      renderLabs();
+    }
+  }
   toast("已删除");
 }
 
 async function selectLab(id) {
   if (S.streaming) stopStream();
   stopPoll();
+  if (S.buildTimer) { clearTimeout(S.buildTimer); S.buildTimer = null; }
+  const seq = ++S.selectSeq;
   const r = await api("/api/lab/" + id);
+  if (seq !== S.selectSeq) return;
   if (!r.ok) return toast(r.error || "加载失败");
   S.lab = r.lab;
   S.progress = r.progress || { done: [] };
@@ -285,8 +305,12 @@ function renderDevices(st) {
 }
 
 async function refreshStatus() {
-  if (!S.lab) return;
-  const st = await api("/api/lab/" + S.lab.id + "/status");
+  if (!S.lab) return null;
+  const labId = S.lab.id;
+  const seq = ++S.statusSeq;
+  const st = await api("/api/lab/" + labId + "/status");
+  if (seq !== S.statusSeq || !S.lab || S.lab.id !== labId) return null;
+  if (!st.ok) return st;
   S.built = !!st.built;
   renderDevices(st);
   if (st.built && st.total && st.up === st.total) notice(null);
@@ -295,14 +319,22 @@ async function refreshStatus() {
 
 function startPoll() {
   stopPoll();
+  const labId = S.lab && S.lab.id;
+  if (!labId) return;
   let tick = 0;
   S.poll = setInterval(async () => {
-    const st = await refreshStatus();
+    if (!S.lab || S.lab.id !== labId) return stopPoll();
     tick++;
-    if (st && st.total && st.up === st.total) {
+    const st = await refreshStatus();
+    if (!st || !S.lab || S.lab.id !== labId) {
+      if (tick > 60) stopPoll();
+      return;
+    }
+    if (st.total && st.up === st.total) {
       stopPoll();
-      if (S.lab && S.lab.mode === "troubleshoot" && !S.injected) {
-        api(`/api/lab/${S.lab.id}/inject`, {}).then((r) => {
+      if (S.lab.mode === "troubleshoot" && !S.injected) {
+        api(`/api/lab/${labId}/inject`, {}).then((r) => {
+          if (!S.lab || S.lab.id !== labId) return;
           S.injected = true;
           toast(r.ok ? "环境已布置好，按现象开始排查" : (r.error || "故障注入没成功"));
         });
@@ -318,11 +350,17 @@ function stopPoll() { if (S.poll) { clearInterval(S.poll); S.poll = null; } }
 
 async function doBuild() {
   if (!S.lab || S.busy) return;
+  const labId = S.lab.id;
+  const selectSeq = S.selectSeq;
   S.busy = true; $("#btnBuild").disabled = true;
   toast("正在生成拓扑…");
-  const r = await api("/api/lab/" + S.lab.id + "/build", {});
+  const r = await api("/api/lab/" + labId + "/build", {});
   S.busy = false; $("#btnBuild").disabled = false;
   if (!r.ok) return toast(r.error || "生成失败");
+  if (!S.lab || S.lab.id !== labId || S.selectSeq !== selectSeq) {
+    refreshLabs();
+    return toast("拓扑已搭建，但当前已切换实验");
+  }
   if (r.lab) {
     S.lab = r.lab;
     const ids = new Set(S.lab.steps.map((s) => s.id));
@@ -354,8 +392,10 @@ async function doBuild() {
   }
   renderDevices({ devices: r.devices });
   if (S.calibrated) {
-    setTimeout(() => {
-      api(`/api/lab/${S.lab.id}/start`, { click: true, wait: false }).then((s) => {
+    if (S.buildTimer) clearTimeout(S.buildTimer);
+    S.buildTimer = setTimeout(() => {
+      S.buildTimer = null;
+      api(`/api/lab/${labId}/start`, { click: true, wait: false }).then((s) => {
         if (!s.ok) toast(s.error || "自动点启动没成功，手动点一下");
       });
     }, 3500);
@@ -527,7 +567,8 @@ async function exportReport() {
   const done = (S.progress && S.progress.done) || [];
   let topo = "";
   try {
-    topo = await (await fetch(`/api/lab/${S.lab.id}/mermaid`)).text();
+    const response = await window.enspFetch(`/api/lab/${S.lab.id}/mermaid`);
+    if (response.ok) topo = await response.text();
   } catch (e) {}
   const lines = [
     `# ${S.lab.title}`,
@@ -701,16 +742,22 @@ async function send(text) {
 let pendingLabId = null;
 
 function openGen() {
+  S.genSeq += 1;
+  if (S.genTimer) { clearInterval(S.genTimer); S.genTimer = null; }
   $("#genModal").classList.remove("hidden");
   $("#genForm").classList.remove("hidden");
   $("#genLoading").classList.add("hidden");
   $("#genResult").classList.add("hidden");
+  $("#genRun").classList.add("hidden");
   $("#genError").classList.add("hidden");
+  $("#runError").classList.add("hidden");
   setTimeout(() => $("#genBrief").focus(), 50);
 }
 
 function closeGen() {
+  S.genSeq += 1;
   $("#genModal").classList.add("hidden");
+  if (S.genTimer) { clearInterval(S.genTimer); S.genTimer = null; }
   if (runTimer) { clearInterval(runTimer); runTimer = null; }
 }
 
@@ -777,18 +824,25 @@ async function doGenerate() {
     const saved = await setupKey();
     if (!saved || !S.ai || !S.aiCloud) return;
   }
+  const seq = S.genSeq;
   const brief = ($("#genBrief").value || "").trim();
   if (brief.length < 4) return toast("再多说两句，说清要练什么");
   $("#genForm").classList.add("hidden");
   $("#genError").classList.add("hidden");
   $("#genResult").classList.add("hidden");
+  $("#genRun").classList.add("hidden");
   $("#genLoading").classList.remove("hidden");
   const stages = ["读你的需求…", "挑设备、算接口…", "拆步骤、写检查点…", "校验拓扑和命令…"];
   let i = 0;
   $("#genStep").textContent = stages[0];
-  const timer = setInterval(() => { i = (i + 1) % stages.length; $("#genStep").textContent = stages[i]; }, 4000);
+  if (S.genTimer) clearInterval(S.genTimer);
+  S.genTimer = setInterval(() => {
+    i = (i + 1) % stages.length;
+    $("#genStep").textContent = stages[i];
+  }, 4000);
   const r = await api("/api/lab/generate", { brief });
-  clearInterval(timer);
+  if (S.genTimer) { clearInterval(S.genTimer); S.genTimer = null; }
+  if (seq !== S.genSeq || $("#genModal").classList.contains("hidden")) return;
   $("#genLoading").classList.add("hidden");
   if (!r.ok) {
     $("#genForm").classList.remove("hidden");
@@ -847,6 +901,9 @@ function renderGenResult(lab) {
 let runTimer = null;
 
 async function doAutoplay() {
+  const labId = pendingLabId;
+  if (!labId) return toast("先生成实验");
+  const seq = S.genSeq;
   $("#genResult").classList.add("hidden");
   $("#genError").classList.add("hidden");
   $("#genRun").classList.remove("hidden");
@@ -858,16 +915,31 @@ async function doAutoplay() {
   $("#runGo").onclick = async () => {
     closeGen();
     await refreshLabs();
-    if (pendingLabId) selectLab(pendingLabId);
+    if (labId) selectLab(labId);
   };
-  await api(`/api/lab/${pendingLabId}/autoplay`, {});
-  pollRun();
+  const started = await api(`/api/lab/${labId}/autoplay`, {});
+  if (seq !== S.genSeq || $("#genModal").classList.contains("hidden")) return;
+  if (!started.ok) {
+    $("#runError").classList.remove("hidden");
+    $("#runError").textContent = started.error || "试跑启动失败";
+    return;
+  }
+  await pollRun(seq, labId);
+  if (seq !== S.genSeq || $("#genModal").classList.contains("hidden")) return;
   if (runTimer) clearInterval(runTimer);
-  runTimer = setInterval(pollRun, 2000);
+  runTimer = setInterval(() => pollRun(seq, labId), 2000);
 }
 
-async function pollRun() {
-  const r = await api(`/api/lab/${pendingLabId}/autoplay/status`, {});
+async function pollRun(seq, labId) {
+  if (seq !== S.genSeq || $("#genModal").classList.contains("hidden")) {
+    if (runTimer) { clearInterval(runTimer); runTimer = null; }
+    return;
+  }
+  const r = await api(`/api/lab/${labId}/autoplay/status`, {});
+  if (seq !== S.genSeq || $("#genModal").classList.contains("hidden")) {
+    if (runTimer) { clearInterval(runTimer); runTimer = null; }
+    return;
+  }
   if (!r.ok || r.state === "idle") return;
   const stageText = { running: "准备中", wait: "等设备启动", run: "正在逐步试跑", done: "试跑完成", failed: "试跑失败" };
   $("#runStage").textContent = stageText[r.state] || r.state;
@@ -1241,7 +1313,8 @@ on("#btnDiscover", async () => {
 
 on("#btnMermaid", async () => {
   if (!S.lab) return;
-  const res = await fetch(`/api/lab/${S.lab.id}/mermaid`);
+  const res = await window.enspFetch(`/api/lab/${S.lab.id}/mermaid`);
+  if (!res.ok) return toast(`读取拓扑图失败（HTTP ${res.status}）`);
   const text = await res.text();
   const box = $("#output");
   box.classList.remove("hidden");

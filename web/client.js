@@ -11,7 +11,8 @@
     }
   }
 
-  async function getToken() {
+  async function getToken(force) {
+    if (force) tokenPromise = null;
     if (!tokenPromise) {
       tokenPromise = nativeFetch("/api/session", { cache: "no-store" })
         .then(async (r) => {
@@ -30,12 +31,20 @@
 
   async function enspFetch(input, init) {
     const options = Object.assign({}, init || {});
-    if (isApi(input)) {
-      const headers = new Headers(options.headers || {});
-      headers.set("X-Ensp-Token", await getToken());
+    if (!isApi(input)) return nativeFetch(input, options);
+    const headers = new Headers(options.headers || {});
+    let retried = false;
+    while (true) {
+      headers.set("X-Ensp-Token", await getToken(retried));
       options.headers = headers;
+      const response = await nativeFetch(input, options);
+      if (response.status === 403 && !retried) {
+        retried = true;
+        tokenPromise = null;
+        continue;
+      }
+      return response;
     }
-    return nativeFetch(input, options);
   }
 
   async function enspJSON(path, body) {

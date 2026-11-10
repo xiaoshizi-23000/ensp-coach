@@ -8,12 +8,31 @@ MAX_COMMANDS_PER_DEVICE = 200
 MAX_PLAN_COMMANDS = 500
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 READ_ONLY_RE = re.compile(r"^(?:display|ping|tracert)(?:\s|$)", re.I)
-DESTRUCTIVE_RE = re.compile(
-    r"^(?:reboot|schedule\s+reboot|reset\s+|clear\s+|delete(?:\s|$)|"
-    r"format(?:\s|$)|erase\s+|restore\s+|factory-configuration\s+reset|"
-    r"startup\s+saved-configuration|rollback\s+|undo\s+all(?:\s|$))",
-    re.I,
+DESTRUCTIVE_ROOTS = ("reboot", "reset", "clear", "delete", "format", "erase", "restore", "rollback")
+DESTRUCTIVE_MULTI = (
+    (("undo",), ("all",)),
+    (("schedule",), ("reboot",)),
+    (("factory-configuration",), ("reset",)),
+    (("startup",), ("saved-configuration",)),
 )
+
+
+def is_destructive(command):
+    tokens = [part.lower() for part in str(command or "").split()]
+    if not tokens:
+        return False
+    first = tokens[0]
+    if len(first) >= 2 and any(root.startswith(first) for root in DESTRUCTIVE_ROOTS):
+        return True
+    for heads, tails in DESTRUCTIVE_MULTI:
+        if not (heads[0].startswith(first) or first.startswith(heads[0])):
+            continue
+        if len(tokens) < 2:
+            continue
+        second = tokens[1]
+        if any(tail.startswith(second) or second.startswith(tail) for tail in tails):
+            return True
+    return False
 
 
 def clean_command(command, read_only=False):
@@ -28,7 +47,7 @@ def clean_command(command, read_only=False):
         raise ValueError("命令过长")
     if read_only and not READ_ONLY_RE.match(command):
         raise ValueError("只读命令只允许 display、ping、tracert")
-    if DESTRUCTIVE_RE.match(command):
+    if is_destructive(command):
         raise ValueError("破坏性命令不能通过自动执行通道下发：" + command.split()[0])
     return command
 
