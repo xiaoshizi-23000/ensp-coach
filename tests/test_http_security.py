@@ -1,10 +1,14 @@
 import http.client
 import json
+import os
 import threading
+import tempfile
 import unittest
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 import app
+import local_config
 
 
 class LocalApiSecurityTests(unittest.TestCase):
@@ -100,6 +104,61 @@ class LocalApiSecurityTests(unittest.TestCase):
             with self.subTest(path=path):
                 status, _ = self.request("GET", path)
                 self.assertEqual(status, 200)
+
+    def test_ai_provider_config_is_saved_and_response_never_contains_the_key(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                local_config, "PATH", os.path.join(folder, "config.json")):
+            token = self.session_token()
+            status, data = self.request("POST", "/api/config", {
+                "provider": "qwen", "model": "qwen-plus", "api_key": "qwen-secret-test-value",
+                "cloud_enabled": True,
+            }, token=token)
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ai"])
+            self.assertEqual(data["aiProvider"], "qwen")
+            self.assertNotIn("qwen-secret-test-value", json.dumps(data))
+            with open(local_config.PATH, encoding="utf-8") as stream:
+                saved = json.load(stream)
+            self.assertEqual(saved["api_keys"]["qwen"], "qwen-secret-test-value")
+
+    def test_custom_provider_rejects_invalid_endpoint(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                local_config, "PATH", os.path.join(folder, "config.json")):
+            status, data = self.request("POST", "/api/config", {
+                "provider": "custom", "model": "test-model", "base_url": "file:///tmp/model",
+            }, token=self.session_token())
+            self.assertEqual(status, 400)
+            self.assertFalse(data["ok"])
+
+    def test_open_folder_uses_the_config_directory(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                local_config, "PATH", os.path.join(folder, "config.json")), mock.patch.object(
+                    os, "startfile", create=True) as open_folder:
+            token = self.session_token()
+            status, info = self.request("GET", "/api/environment", token=token)
+            self.assertEqual(status, 200)
+            self.assertEqual(info["configPath"], local_config.PATH)
+            self.assertTrue(os.path.isfile(info["configPath"]))
+            status, data = self.request("POST", "/api/config/open-folder", {}, token=token)
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            open_folder.assert_called_once_with(folder)
+
+    def test_invalid_path_keeps_all_previously_saved_settings(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                local_config, "PATH", os.path.join(folder, "config.json")):
+            with open(os.path.join(folder, "eNSP_Client.exe"), "wb") as exe:
+                exe.write(b"test")
+            saved = {"api_key": "saved-value", "ensp_path": "", "additional": 1}
+            with open(local_config.PATH, "w", encoding="utf-8") as stream:
+                json.dump(saved, stream)
+            status, data = self.request("POST", "/api/config", {
+                "ensp_path": folder, "vbox_path": folder, "cloud_enabled": False,
+            }, token=self.session_token())
+            self.assertEqual(status, 400)
+            self.assertIn("VBoxManage.exe", data["error"])
+            with open(local_config.PATH, encoding="utf-8") as stream:
+                self.assertEqual(json.load(stream), saved)
 
 
 if __name__ == "__main__":

@@ -169,6 +169,20 @@ interface GigabitEthernet0/0/0
         self.assertIn("ip route-static 192.0.2.0 255.255.255.0 10.0.0.2", missing)
         self.assertNotIn("sysname R1", missing)
 
+    def test_verify_snapshot_config_keeps_interface_scope(self):
+        expected = """#
+interface GigabitEthernet0/0/0
+ ip address 10.0.0.1 255.255.255.0
+#
+"""
+        actual = """#
+interface GigabitEthernet0/0/1
+ ip address 10.0.0.1 255.255.255.0
+#
+"""
+        missing = studio.verify_snapshot_config(expected, actual)
+        self.assertIn("ip address 10.0.0.1 24", missing)
+
     def test_restore_warning_classification(self):
         self.assertTrue(studio.restore_issue_is_warning(
             "priority 15", "priority 15 → Error: Wrong parameter"))

@@ -26,6 +26,11 @@ VIEW_PATTERNS = (
     (re.compile(r"^aaa$", re.I), lambda m: "aaa"),
     (re.compile(r"^ip\s+pool\s+(\S+)$", re.I), lambda m: "ip pool " + m.group(1).lower()),
     (re.compile(r"^nat\s+address-group\s+(\d+)$", re.I), lambda m: "nat address-group " + m.group(1)),
+    (re.compile(r"^wlan$", re.I), lambda m: "wlan"),
+    (re.compile(r"^((?:regulatory-domain|security|ssid|vap|traffic|ap-system)-profile|ap-group)\s+name\s+(\S+)$", re.I),
+     lambda m: m.group(1).lower() + " " + m.group(2).lower()),
+    (re.compile(r"^ap-id\s+(\d+)(?:\s+.*)?$", re.I), lambda m: "ap-id " + m.group(1)),
+    (re.compile(r"^radio\s+(\d+)$", re.I), lambda m: "radio " + m.group(1)),
 )
 
 
@@ -46,6 +51,10 @@ def _normalize_area(value):
 def normalize_line(line):
     line = " ".join(str(line).strip().split())
     low = line.lower()
+    if re.fullmatch(r"stp instance 0 priority \d+", low):
+        return "stp priority " + low.rsplit(" ", 1)[1]
+    if re.fullmatch(r"capwap source interface vlanif\s*\d+", low):
+        return "capwap source interface " + _interface_name(low.split("interface ", 1)[1])
     if low.startswith("ip address "):
         parts = line.split()
         if len(parts) >= 4:
@@ -259,7 +268,7 @@ def _negation_present(target, actual, parent_path, actual_paths):
     return not any(_undo_matches(line, target) for line in actual["lines"])
 
 
-def compare_config(expected, actual):
+def compare_config(expected, actual, allowed=None):
     all_actual = []
     all_negations = []
     for item in actual.values():
@@ -290,9 +299,9 @@ def compare_config(expected, actual):
         if not path or not path[-1].startswith("interface "):
             continue
         have = actual.get(path, {"lines": []})
-        allowed = set(want["lines"])
+        allowed_lines = set(want["lines"]) | (allowed or {}).get(path, set())
         for line in have["lines"]:
-            if line in allowed or _is_noise(line):
+            if line in allowed_lines or _is_noise(line):
                 continue
             if line in all_negations:
                 continue

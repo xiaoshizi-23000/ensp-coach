@@ -10,12 +10,12 @@ import time
 import uuid
 import zipfile
 
-from ensp_kit import MODELS, port_index
-from vrp_config import normalize_line
+from ensp_kit import ENDPOINT_MODELS, MODELS, PAGER_ERASE, WIRELESS_MODELS, port_index
+from vrp_config import build_expected, compare_config, normalize_line, parse_config
 from vrp_security import clean_command, clean_plan, resource_path, safe_id
 
 SCHEMA_VERSION = 1
-MAX_DEVICES = 12
+MAX_DEVICES = 32
 MAX_LINKS = 64
 MAX_SNAPSHOTS = 30
 MAX_SNAPSHOT_BYTES = 1024 * 1024
@@ -37,19 +37,31 @@ def _ports_for(model):
         return [f"Ethernet0/0/{i}" for i in range(1, 23)] + [f"GE0/0/{i}" for i in range(1, 3)]
     if model == "PC":
         return ["GE0/0/0"]
+    if model == "AC6005":
+        return [f"GE0/0/{i}" for i in range(1, 9)]
+    if model == "AP6050":
+        return ["GE0/0/0", "GE0/0/1"]
+    if model == "Server":
+        return ["Ethernet0/0/0"]
     return []
 
 
 def topology_hash(lab):
     devices = []
     for device in sorted(lab.get("devices") or [], key=lambda item: item.get("name", "")):
-        devices.append({
+        default_ip = "0.0.0.0" if device.get("model") in WIRELESS_MODELS else ""
+        entry = {
             "name": device.get("name", ""),
             "model": device.get("model", ""),
-            "ip": device.get("ip", ""),
-            "mask": device.get("mask", ""),
-            "gateway": device.get("gateway", ""),
-        })
+            "ip": device.get("ip") or default_ip,
+            "mask": device.get("mask") or default_ip,
+            "gateway": device.get("gateway") or default_ip,
+        }
+        for key in ("mac", "serial"):
+            if device.get(key):
+                entry[key] = (str(device[key]).upper().replace(":", "-")
+                              if key == "mac" else device[key])
+        devices.append(entry)
     links = []
     for link in lab.get("links") or []:
         endpoints = sorted([
@@ -79,10 +91,13 @@ def _bounded_int(value, default, low, high):
 
 def capabilities():
     labels = {"AR1220": "AR1220 路由器", "AR2220": "AR2220 路由器",
-              "S5700": "S5700 交换机", "S3700": "S3700 交换机", "PC": "PC 终端"}
+              "S5700": "S5700 交换机", "S3700": "S3700 交换机", "PC": "PC 终端",
+              "AC6005": "AC6005 无线控制器", "AP6050": "AP6050 无线接入点",
+              "STA": "STA 无线笔记本", "Cellphone": "Cellphone 手机", "Server": "Server 服务器"}
     return [{"model": model, "label": labels.get(model, model),
              "console": bool(spec.get("console")), "ports": _ports_for(model),
-             "pc": model == "PC"} for model, spec in MODELS.items()]
+             "pc": model == "PC", "endpoint": model in ENDPOINT_MODELS,
+             "wireless": model in WIRELESS_MODELS} for model, spec in MODELS.items()]
 
 
 def _coord(value, default):
@@ -126,19 +141,30 @@ def validate_topology(devices, links):
         device = {"name": name, "model": model,
                   "x": _coord(item.get("x"), 120 + (index % 4) * 210),
                   "y": _coord(item.get("y"), 120 + (index // 4) * 150)}
-        if model == "PC":
-            ip = str(item.get("ip") or "").strip()
-            mask = str(item.get("mask") or "").strip()
-            gateway = str(item.get("gateway") or "").strip()
+        if model in ENDPOINT_MODELS:
+            default = "0.0.0.0" if model in WIRELESS_MODELS else ""
+            ip = str(item.get("ip") or default).strip()
+            mask = str(item.get("mask") or default).strip()
+            gateway = str(item.get("gateway") or default).strip()
             try:
                 ipaddress.IPv4Address(ip)
                 ipaddress.IPv4Network("0.0.0.0/" + mask)
                 ipaddress.IPv4Address(gateway)
             except (ipaddress.AddressValueError, ipaddress.NetmaskValueError, ValueError):
-                errors.append(f"PC {name} 的 IP、掩码或网关无效")
+                errors.append(f"{name} 的 IP、掩码或网关无效")
             device.update({"ip": ip, "mask": mask, "gateway": gateway})
-            if item.get("mac"):
-                device["mac"] = str(item["mac"])[:32]
+        if item.get("mac"):
+            mac = str(item["mac"]).upper().replace(":", "-")
+            if not re.fullmatch(r"(?:[0-9A-F]{2}-){5}[0-9A-F]{2}", mac):
+                errors.append(f"{name} 的 MAC 地址无效，请使用 00-E0-FC-40-00-01 格式")
+            else:
+                device["mac"] = mac
+        if model == "AP6050" and item.get("serial"):
+            serial = str(item["serial"])
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", serial):
+                errors.append(f"{name} 的 AP 序列号无效")
+            else:
+                device["serial"] = serial
         names.add(name)
         by_name[name] = device
         cleaned_devices.append(device)
@@ -193,6 +219,14 @@ def _text(value, limit):
     return str(value or "").strip()[:limit]
 
 
+def _annotations(items):
+    return [{"text": _text(tip.get("text"), 500),
+             "x": _coord(tip.get("x"), 100), "y": _coord(tip.get("y"), 60),
+             "w": _bounded_int(tip.get("w"), 220, 20, 1200)}
+            for tip in (items if isinstance(items, list) else [])[:30]
+            if isinstance(tip, dict) and tip.get("text")]
+
+
 def build_sandbox_lab(payload, existing=None):
     if not isinstance(payload, dict):
         raise ValueError("实验数据必须是对象")
@@ -230,7 +264,7 @@ def build_sandbox_lab(payload, existing=None):
         "mode": "sandbox",
         "createdAt": (existing or {}).get("createdAt") or now,
         "updatedAt": now,
-        "txttips": [],
+        "txttips": _annotations(payload.get("txttips", (existing or {}).get("txttips"))),
     }
     return lab
 
@@ -319,12 +353,13 @@ def sanitize_import_lab(data):
         "devices": devices,
         "links": links,
         "steps": steps,
-        "mode": "troubleshoot" if data.get("mode") == "troubleshoot" else "sandbox",
+        "mode": ("troubleshoot" if data.get("mode") == "troubleshoot" else
+                 "sandbox" if data.get("sandbox") or data.get("mode") == "sandbox" else ""),
         "variant_id": _text(data.get("variant_id"), 80),
         "variant_title": _text(data.get("variant_title"), 120),
-        "sandbox": bool(data.get("sandbox")),
+        "sandbox": bool(data.get("sandbox") or data.get("mode") == "sandbox"),
         "source": "user",
-        "txttips": [],
+        "txttips": _annotations(data.get("txttips")),
         "importedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     if lab["mode"] == "troubleshoot":
@@ -592,7 +627,7 @@ def delete_snapshot(work_dir, lab_id, snapshot_id):
 
 
 def strip_terminal(text):
-    text = ANSI_RE.sub("", str(text or ""))
+    text = ANSI_RE.sub("", PAGER_ERASE.sub("", str(text or "")))
     text = CONTROL_RE.sub("", text.replace("\r", ""))
     return text.replace("\b", "")
 
@@ -602,11 +637,12 @@ VIEW_HEADER_RE = re.compile(
     r"rip(?:\s+\d+)?|acl\s+\S+|vlan\s+\d+|area\s+\S+|ipv4-family(?:\s+\S+)?|"
     r"ip\s+vpn-instance\s+\S+|ip\s+pool\s+\S+|aaa|route-policy\s+\S+|user-interface\s+\S+|"
     r"nat\s+address-group\s+\S+|key-chain\s+\S+|"
-    r"firewall\s+zone\s+\S+|wlan\s+ac|"
+    r"firewall\s+zone\s+\S+|wlan\s+ac|[\w-]+-profile\s+name\s+\S+|ap-group\s+name\s+\S+|"
+    r"ap-id\s+\d+|radio\s+\d+|"
     r"traffic\s+(?:classifier|behavior|policy)\s+\S+|qos\s+policy\s+\S+)(?:\s|$)",
     re.I,
 )
-EXACT_VIEW_HEADERS = {"mpls", "segment-routing"}
+EXACT_VIEW_HEADERS = {"mpls", "segment-routing", "wlan"}
 RESTORE_SKIP_RE = re.compile(
     r"^(?:\[[A-Z0-9]{6,}\]|board\s+add\b|portal\s+local-server\s+load\b|"
     r"drop\s+illegal-mac\b|set\s+cpu-usage\b)", re.I)
@@ -739,28 +775,16 @@ def config_commands(config_text):
 
 
 def verify_snapshot_config(config_text, actual_text):
-    required = []
-    skip_ui_indent = None
-    for raw in _config_lines(config_text):
-        indentation = len(raw) - len(raw.lstrip(" \t"))
-        value = raw.strip()
-        if value == "#":
-            skip_ui_indent = None
-            continue
-        if skip_ui_indent is not None:
-            if indentation > skip_ui_indent:
-                continue
-            skip_ui_indent = None
-        if value.lower().startswith("user-interface"):
-            skip_ui_indent = indentation
-            continue
-        if RESTORE_SKIP_RE.match(value) or OPTIONAL_RESTORE_RE.match(value):
-            continue
-        if VERIFY_CONFIG_RE.match(value):
-            required.append(normalize_line(value))
-    actual = {normalize_line(line.strip()) for line in _config_lines(actual_text)
-              if line.strip() not in ("#", "!")}
-    return [line for line in dict.fromkeys(required) if line not in actual]
+    # 用和恢复阶段相同的“视图路径”比对，不能把某接口下的地址误认为
+    # 另一个接口下的地址已经恢复。旧实现把配置拍平成 set，正好会产生这种
+    # 跨接口误通过。
+    report = config_command_report(config_text)
+    commands = ["system-view"] + report["commands"] + ["return"]
+    expected = build_expected(commands)
+    actual = parse_config(actual_text)
+    # 对外保持旧接口返回“缺少的配置行”，内部比较仍然保留视图路径，
+    # 这样调用方不会因为展示格式变化而失效，同时不会牺牲定位准确性。
+    return [item.split(" → ", 1)[-1] for item in compare_config(expected, actual)["missing"]]
 
 
 def prepare_snapshot_config(configs):

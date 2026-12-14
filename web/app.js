@@ -1,6 +1,7 @@
 const S = {
   labs: [], lab: null, stepId: null, progress: { done: [] },
   built: false, ai: false, aiCloud: true, aiPrivacy: "secrets",
+  aiProvider: "", aiProviderLabel: "云端 AI", aiModel: "", aiBaseUrl: "", aiProviders: [],
   hintLevel: 0, history: [], lastOutput: "", poll: null, busy: false,
   exam: { items: [] }, calibrated: false, streaming: false, streamController: null,
   selectSeq: 0, statusSeq: 0, buildTimer: null, genTimer: null, genSeq: 0
@@ -31,12 +32,18 @@ function syncAiStatus(r) {
   S.ai = !!r.ai;
   S.aiCloud = r.aiCloud !== false;
   S.aiPrivacy = r.aiPrivacy || "secrets";
+  S.aiProvider = r.aiProvider || S.aiProvider;
+  S.aiProviderLabel = r.aiProviderLabel || S.aiProviderLabel;
+  S.aiModel = r.aiModel ?? S.aiModel;
+  S.aiBaseUrl = r.aiBaseUrl ?? S.aiBaseUrl;
+  S.aiProviders = Array.isArray(r.aiProviders) ? r.aiProviders : S.aiProviders;
   const active = S.aiCloud ? S.ai : true;
   $("#aiDot").className = "dot " + (active ? "on" : "off");
   const privacy = { secrets: "标准脱敏", strict: "严格脱敏", off: "原样发送" }[S.aiPrivacy] || "";
   $("#aiState").textContent = !S.aiCloud
     ? "本地规则模式"
-    : (S.ai ? `DeepSeek · ${privacy}` : "DeepSeek 未配置");
+    : (S.ai ? `${S.aiProviderLabel} · ${S.aiModel} · ${privacy}` : "选择服务商并填写 API Key");
+  $("#aiState").title = $("#aiState").textContent;
   const line = $("#privacyLine");
   if (line) {
     line.textContent = !S.aiCloud
@@ -44,7 +51,7 @@ function syncAiStatus(r) {
       : S.aiPrivacy === "strict"
         ? "严格脱敏 · IP 已替换，自动代做和生成实验暂停"
         : S.aiPrivacy === "off"
-          ? "原样发送 · 配置中的地址和标识会发送到 DeepSeek"
+          ? `原样发送 · 配置中的地址和标识会发送到 ${S.aiProviderLabel}`
           : "标准脱敏 · 密码、密钥和团体名不会发送到云端";
   }
 }
@@ -100,6 +107,11 @@ function currentStep() {  if (!S.lab) return null;
   return S.lab.steps.find((s) => s.id === S.stepId) || null;
 }
 
+function isCurrentStep(labId, stepId, selectSeq) {
+  return !!S.lab && S.lab.id === labId && S.stepId === stepId &&
+    (selectSeq == null || S.selectSeq === selectSeq);
+}
+
 async function boot() {
   const r = await api("/api/labs");
   S.labs = r.labs || []; S.calibrated = !!r.calibrated;
@@ -107,9 +119,10 @@ async function boot() {
   renderLabs();
   loadExam();
   loadKbSide();
-  const wanted = localStorage.getItem("lab");
+  const wanted = new URLSearchParams(location.search).get("lab") || localStorage.getItem("lab");
   const initial = S.labs.find((l) => l.id === wanted) || S.labs[0];
   if (initial) selectLab(initial.id);
+  loadEnvironment(true);
 }
 
 async function loadKbSide() {
@@ -335,7 +348,7 @@ function startPoll() {
       if (S.lab.mode === "troubleshoot" && !S.injected) {
         api(`/api/lab/${labId}/inject`, {}).then((r) => {
           if (!S.lab || S.lab.id !== labId) return;
-          S.injected = true;
+          S.injected = !!r.ok;
           toast(r.ok ? "环境已布置好，按现象开始排查" : (r.error || "故障注入没成功"));
         });
       } else {
@@ -451,7 +464,11 @@ function renderDiff(d, prepend) {
 async function doDiff() {
   const s = currentStep();
   if (!s || S.busy) return;
-  const r = await api(`/api/lab/${S.lab.id}/step/${s.id}/diff`, {});
+  const labId = S.lab.id;
+  const stepId = s.id;
+  const selectSeq = S.selectSeq;
+  const r = await api(`/api/lab/${labId}/step/${stepId}/diff`, {});
+  if (!isCurrentStep(labId, stepId, selectSeq)) return;
   const box = $("#output");
   box.classList.remove("hidden");
   box.innerHTML = "";
@@ -464,13 +481,19 @@ async function doDiff() {
 
 async function doCheck() {
   const s = currentStep(); if (!s || S.busy) return;
+  const labId = S.lab.id;
+  const stepId = s.id;
+  const selectSeq = S.selectSeq;
   S.busy = true; $("#btnCheck").disabled = true;
-  const r = await api(`/api/lab/${S.lab.id}/step/${s.id}/check`, {});
+  const r = await api(`/api/lab/${labId}/step/${stepId}/check`, {});
   S.busy = false; $("#btnCheck").disabled = false;
+  if (!isCurrentStep(labId, stepId, selectSeq)) return;
   if (r.error) { toast(r.error); return; }
   renderCheck(r);
   if (!r.ok) {
-    api(`/api/lab/${S.lab.id}/step/${s.id}/diff`, {}).then((d) => renderDiff(d, true)).catch(() => {});
+    api(`/api/lab/${labId}/step/${stepId}/diff`, {}).then((d) => {
+      if (isCurrentStep(labId, stepId, selectSeq)) renderDiff(d, true);
+    }).catch(() => {});
   }
   if (r.ok) {
     if (!S.progress.done.includes(s.id)) S.progress.done.push(s.id);
@@ -498,11 +521,15 @@ async function doCheck() {
 
 async function doHint() {
   const s = currentStep(); if (!s) return;
+  const labId = S.lab.id;
+  const stepId = s.id;
+  const selectSeq = S.selectSeq;
   const total = typeof s.hintTotal === "number" ? s.hintTotal : 3;
   if (!total) return toast("这一步没有提示");
   if (S.hintLevel >= total) return;
   S.hintLevel = Math.min(3, S.hintLevel + 1);
-  const r = await api(`/api/lab/${S.lab.id}/step/${s.id}/hint`, { level: S.hintLevel });
+  const r = await api(`/api/lab/${labId}/step/${stepId}/hint`, { level: S.hintLevel });
+  if (!isCurrentStep(labId, stepId, selectSeq)) return;
   const box = $("#hintBox");
   box.classList.remove("hidden");
   box.innerHTML = "";
@@ -518,11 +545,15 @@ async function doHint() {
 async function doDiagnose() {
   const s = currentStep();
   if (!s || S.busy) return;
+  const labId = S.lab.id;
+  const stepId = s.id;
+  const selectSeq = S.selectSeq;
   const btn = $("#btnDiag");
   const old = btn.textContent;
   S.busy = true; btn.disabled = true; btn.textContent = "正在读设备配置…";
-  const r = await api(`/api/lab/${S.lab.id}/step/${s.id}/diagnose`, {});
+  const r = await api(`/api/lab/${labId}/step/${stepId}/diagnose`, {});
   S.busy = false; btn.disabled = false; btn.textContent = old;
+  if (!isCurrentStep(labId, stepId, selectSeq)) return;
   const box = $("#output");
   box.classList.remove("hidden");
   box.innerHTML = "";
@@ -536,7 +567,11 @@ async function doDiagnose() {
 
 async function doAnswer() {
   const s = currentStep(); if (!s) return;
-  const r = await api(`/api/lab/${S.lab.id}/step/${s.id}/answer`, {});
+  const labId = S.lab.id;
+  const stepId = s.id;
+  const selectSeq = S.selectSeq;
+  const r = await api(`/api/lab/${labId}/step/${stepId}/answer`, {});
+  if (!isCurrentStep(labId, stepId, selectSeq)) return;
   const box = $("#output");
   box.classList.remove("hidden");
   box.innerHTML = "";
@@ -609,14 +644,19 @@ async function exportReport() {
 
 async function doApply() {  const s = currentStep(); if (!s || S.busy) return;
   if (!confirm("让 AI 看着设备当前状态来配这一步（没配 Key 时按标准配置刷入）。\n注意：用了代做，这一步交卷将计 0 分。确定？")) return;
+  const labId = S.lab.id;
+  const stepId = s.id;
+  const selectSeq = S.selectSeq;
   S.busy = true; $("#btnApply").disabled = true;
-  const r = await api(`/api/lab/${S.lab.id}/step/${s.id}/apply`, { mode: "ai" });
+  const r = await api(`/api/lab/${labId}/step/${stepId}/apply`, { mode: "ai" });
   S.busy = false; $("#btnApply").disabled = false;
+  if (!isCurrentStep(labId, stepId, selectSeq)) return;
   if (r.error) return toast(r.error);
   const box = $("#output");
   box.classList.remove("hidden");
   box.innerHTML = "";
-  box.appendChild(el("div", "why", r.ai ? "AI 根据设备当前状态生成了这些命令并已执行：" : "已按标准配置刷入："));
+  box.appendChild(el("div", "why", r.read_only ? "已执行本步的查询和连通性测试。" :
+    r.ai ? "AI 已根据设备当前状态生成并执行命令。" : "已按标准配置下发命令。"));
   (r.report || []).forEach((x) => {
     const row = el("div", "res " + (x.ok ? "pass" : "fail"));
     row.appendChild(el("i", "ic", x.ok ? "✓" : "✗"));
@@ -630,8 +670,10 @@ async function doApply() {  const s = currentStep(); if (!s || S.busy) return;
   if (r.diff) renderDiff(r.diff);
   const bad = (r.report || []).filter((x) => !x.ok);
   if (bad.length) toast(bad.map((b) => b.dev + "：" + b.message).join("；").slice(0, 120));
-  else toast("已经刷进去了，正在检查");
-  setTimeout(doCheck, 1800);
+  else toast(r.read_only ? "查询完成，正在检查" : "已经刷进去了，正在检查");
+  setTimeout(() => {
+    if (isCurrentStep(labId, stepId, selectSeq)) doCheck();
+  }, 1800);
 }
 
 function pushMsg(role, text) {
@@ -652,7 +694,7 @@ async function send(text) {
   if (!q) return;
   if (S.aiCloud && !S.ai) {
     const ok = await setupKey();
-    if (!ok || !S.ai) return;
+    if (!ok || (S.aiCloud && !S.ai)) return;
   }
   $("#input").value = "";
   pushMsg("me", q);
@@ -761,31 +803,111 @@ function closeGen() {
   if (runTimer) { clearInterval(runTimer); runTimer = null; }
 }
 
+const pathFields = [
+  ["ensp_path", "#enspPath", "#enspStatus", "包含 eNSP_Client.exe 的文件夹"],
+  ["vbox_path", "#vboxPath", "#vboxStatus", "VBoxManage.exe 的完整路径"]
+];
+let environmentSeq = 0;
+
+function environmentError(message) {
+  $("#envError").textContent = message || "";
+  $("#envError").classList.toggle("hidden", !message);
+}
+
+async function loadEnvironment(onBoot = false) {
+  const seq = ++environmentSeq;
+  const modal = $("#environmentModal");
+  const result = await api("/api/environment");
+  if (seq !== environmentSeq) return;
+  const found = result.detected || {};
+  const missing = !result.ok || pathFields.some(([key]) => !found[key]);
+  $("#btnEnvironment").classList.toggle("needs-path", missing);
+  if (onBoot && (!missing || !result.configPath || document.querySelector(".modal:not(.hidden),dialog[open]"))) return;
+  $("#configPath").textContent = result.configPath || "暂时无法读取配置文件位置";
+  $("#envFolder").disabled = !result.configPath;
+  $("#envSave").disabled = !result.ok;
+  for (const [key, selector, status, hint] of pathFields) {
+    const input = $(selector);
+    input.value = result[key] || "";
+    input.placeholder = found[key] || hint;
+    input.disabled = !result.ok;
+    $(status).className = "path-status " + (found[key] ? "found" : "missing");
+    $(status).textContent = !result.ok ? "" : !found[key] ? "未找到" : input.value ? "已找到" : "自动识别";
+    input.oninput = () => {
+      $(status).className = "path-status";
+      $(status).textContent = input.value.trim() ? "保存时验证" : "自动查找";
+      environmentError("");
+    };
+  }
+  environmentError(result.error);
+  if (!modal.open) modal.showModal();
+  if (result.ok) $(found.ensp_path && !found.vbox_path ? "#vboxPath" : "#enspPath").focus();
+}
+
+async function saveEnvironment(event) {
+  event.preventDefault();
+  const seq = ++environmentSeq;
+  const payload = Object.fromEntries(pathFields.map(([key, selector]) => [key, $(selector).value.trim()]));
+  $("#envSave").disabled = true;
+  const result = await api("/api/config", payload);
+  if (seq !== environmentSeq) return;
+  $("#envSave").disabled = false;
+  if (!result.ok) return environmentError(result.error || "保存失败");
+  $("#environmentModal").close();
+  $("#btnEnvironment").classList.toggle("needs-path", !result.pathsReady);
+  toast(result.pathsReady ? "安装路径已保存" : "已保存，仍有程序未找到，可稍后补充路径");
+}
+
 let aiSettingsResolve = null;
 
 function updateAiSettingsNote() {
   const cloud = $("#aiCloud").checked;
   const privacy = $("#aiPrivacy").value;
-  let note = "Key 只保存在本机 config.json，不写入浏览器存储。";
+  let note = "Key 按服务商分开保存在本机 config.json。已保存过的 Key 可以留空复用。";
   if (!cloud) note = "当前为本地规则模式：只做配置差异和知识库检索，不发送任何设备配置。";
   else if (privacy === "strict") note = "严格模式会替换 IP；为避免把映射地址写进设备，自动代做和生成实验会停用。";
   else if (privacy === "off") note = "原样发送会包含设备当前配置中的真实地址和业务标识，请只在受控环境使用。";
   $("#aiNote").textContent = note;
+  $("#aiError").classList.add("hidden");
+}
+
+function resetAiKey() {
+  const id = $("#aiProvider").value;
+  const same = id === S.aiProvider && (id !== "custom" || $("#aiBaseUrl").value.trim() === S.aiBaseUrl);
+  $("#aiKey").value = "";
+  $("#aiKeyHint").textContent = same && S.ai ? "已配置，留空保留" : "按服务商和接口分别保存";
+  $("#aiKey").placeholder = same && S.ai ? "如需更换，请填写新 Key" : "粘贴所选服务商的 API Key";
+  $("#aiError").classList.add("hidden");
+}
+
+function renderAiProviderSelection() {
+  const id = $("#aiProvider").value;
+  const info = S.aiProviders.find((item) => item.id === id);
+  if (!info) return;
+  $("#aiCustomFields").classList.toggle("hidden", id !== "custom");
+  $("#aiBaseUrl").value = id === "custom" && S.aiProvider === id ? S.aiBaseUrl : "";
+  $("#aiModel").value = info.id === S.aiProvider ? S.aiModel : info.model;
+  $("#aiModel").placeholder = info.model || "填写服务商提供的模型名称";
+  resetAiKey();
+  updateAiSettingsNote();
 }
 
 function openAiSettings() {
-  $("#aiKey").value = "";
-  $("#aiKey").placeholder = S.ai ? "已配置，留空可保持原 Key" : "sk-…";
+  if (!S.aiProviders.length) return toast("暂时无法读取服务商列表，请刷新页面。");
+  if ($("#aiModal").open) return;
+  const selector = $("#aiProvider");
+  selector.replaceChildren(...S.aiProviders.map((provider) => new Option(provider.label, provider.id)));
+  selector.value = S.aiProvider;
   $("#aiPrivacy").value = S.aiPrivacy || "secrets";
   $("#aiCloud").checked = S.aiCloud !== false;
-  updateAiSettingsNote();
-  $("#aiModal").classList.remove("hidden");
-  setTimeout(() => $("#aiKey").focus(), 50);
+  renderAiProviderSelection();
+  $("#aiModal").showModal();
+  selector.focus();
   return new Promise((resolve) => { aiSettingsResolve = resolve; });
 }
 
 function closeAiSettings(saved) {
-  $("#aiModal").classList.add("hidden");
+  $("#aiModal").close();
   $("#aiKey").value = "";
   if (aiSettingsResolve) {
     const resolve = aiSettingsResolve;
@@ -798,22 +920,36 @@ async function setupKey() {
   return openAiSettings();
 }
 
-async function saveAiSettings() {
+async function saveAiSettings(event) {
+  event.preventDefault();
+  const pending = aiSettingsResolve;
   const key = ($("#aiKey").value || "").trim();
   const cloud = $("#aiCloud").checked;
-  if (cloud && !key && !S.ai) {
-    return toast("开启云端 AI 前先填写 DeepSeek API Key");
-  }
   const payload = {
+    provider: $("#aiProvider").value,
+    model: $("#aiModel").value.trim(),
     privacy: $("#aiPrivacy").value,
     cloud_enabled: cloud
   };
+  if (payload.provider === "custom") {
+    payload.base_url = $("#aiBaseUrl").value.trim();
+    if (!cloud && !key && (!payload.base_url || !payload.model)) {
+      delete payload.provider;
+      delete payload.model;
+      delete payload.base_url;
+    }
+  }
   if (key) payload.api_key = key;
   const btn = $("#aiSave");
   btn.disabled = true;
   const r = await api("/api/config", payload);
   btn.disabled = false;
-  if (!r.ok) return toast(r.error || "保存失败");
+  if (pending !== aiSettingsResolve) return;
+  if (!r.ok) {
+    $("#aiError").textContent = r.error || "保存失败";
+    $("#aiError").classList.remove("hidden");
+    return;
+  }
   syncAiStatus(r);
   closeAiSettings(true);
   toast(cloud ? "助教设置已保存" : "已切换到本地规则模式");
@@ -1256,6 +1392,14 @@ on("#btnFloat", async () => {
 });
 
 on("#btnBuild", doBuild);
+on("#btnEnvironment", () => loadEnvironment());
+on("#envClose", () => $("#environmentModal").close());
+on("#envCancel", () => $("#environmentModal").close());
+$("#environmentForm").onsubmit = saveEnvironment;
+on("#envFolder", async () => {
+  const r = await api("/api/config/open-folder", {});
+  if (!r.ok) environmentError(r.error);
+});
 on("#btnGrade", doGrade);
 on("#examClose", () => $("#examModal").classList.add("hidden"));
 on("#examSave", saveExam);
@@ -1267,9 +1411,13 @@ on("#btnSnapshots", () => window.Studio.openSnapshots(S.lab));
 on("#btnSandboxExport", () => window.Studio.exportSandbox(S.lab));
 on("#btnSandboxImport", () => window.Studio.chooseSandboxImport());
 on("#aiHead", () => openAiSettings());
+on("#aiCompact", () => openAiSettings());
 on("#aiClose", () => closeAiSettings(false));
 on("#aiCancel", () => closeAiSettings(false));
-on("#aiSave", saveAiSettings);
+$("#aiForm").onsubmit = saveAiSettings;
+$("#aiModal").oncancel = (e) => { e.preventDefault(); closeAiSettings(false); };
+$("#aiProvider").onchange = renderAiProviderSelection;
+$("#aiBaseUrl").oninput = resetAiKey;
 $("#aiPrivacy").onchange = updateAiSettingsNote;
 $("#aiCloud").onchange = updateAiSettingsNote;
 on("#genClose", closeGen);
@@ -1282,9 +1430,12 @@ document.querySelectorAll(".chips button").forEach((b) => {
 });
 const gm = $("#genModal");
 if (gm) gm.addEventListener("click", (e) => { if (e.target.id === "genModal") closeGen(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeGen(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !document.querySelector("dialog[open]")) closeGen();
+});
 
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
   const tag = (e.target && e.target.tagName) || "";
   if (tag === "TEXTAREA" || tag === "INPUT") return;

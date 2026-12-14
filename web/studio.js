@@ -61,7 +61,7 @@
   // ---------------------------------------------------------------------
   const topo = {
     modal: null, models: null, modelsPromise: null,
-    devices: [], links: [], selected: -1, linkFrom: null, linking: false,
+    devices: [], links: [], txttips: [], selected: -1, linkFrom: null, linking: false,
     title: "", subtitle: "", copyOnly: true, existingId: "", busy: false,
     stageW: 1200, stageH: 700
   };
@@ -91,7 +91,8 @@
   }
 
   function defaultName(model) {
-    const prefix = model === "PC" ? "PC" : model.startsWith("S") ? "SW" : "R";
+    const prefix = ({ PC: "PC", Server: "Server", STA: "STA", Cellphone: "Cellphone",
+      AC6005: "AC", AP6050: "AP", S5700: "SW", S3700: "SW" })[model] || "R";
     const used = new Set(topo.devices.map((item) => item.name));
     for (let index = 1; index < 100; index += 1) {
       const name = prefix + index;
@@ -164,6 +165,7 @@
   function resetTopology(lab, blank) {
     topo.devices = blank ? [] : JSON.parse(JSON.stringify((lab && lab.devices) || []));
     topo.links = blank ? [] : JSON.parse(JSON.stringify((lab && lab.links) || []));
+    topo.txttips = blank ? [] : ((lab && lab.txttips) || []);
     topo.selected = topo.devices.length ? 0 : -1;
     topo.linkFrom = null;
     topo.linking = false;
@@ -218,10 +220,10 @@
           x: 100 + (topo.devices.length % 5) * 150,
           y: 100 + Math.floor(topo.devices.length / 5) * 130
         };
-        if (model === "PC") {
-          device.ip = "192.168.10.10";
-          device.mask = "255.255.255.0";
-          device.gateway = "192.168.10.1";
+        if (item.endpoint) {
+          device.ip = item.wireless ? "0.0.0.0" : "192.168.10.10";
+          device.mask = item.wireless ? "0.0.0.0" : "255.255.255.0";
+          device.gateway = item.wireless ? "0.0.0.0" : "192.168.10.1";
         }
         topo.devices.push(device);
         topo.selected = topo.devices.length - 1;
@@ -239,7 +241,9 @@
     node.style.top = `${coordinate(device.y, 100)}px`;
     const badge = el("div", "topo-node-model", device.model);
     const name = el("b", null, device.name);
-    const meta = el("small", null, device.model === "PC" ? (device.ip || "PC") : "console");
+    const info = modelInfo(device.model);
+    const meta = el("small", null, info.endpoint ? (device.ip || "0.0.0.0")
+      : info.console ? "console" : "在 eNSP 中操作");
     node.appendChild(badge);
     node.appendChild(name);
     node.appendChild(meta);
@@ -312,7 +316,14 @@
     }
     const a = topo.devices[topo.linkFrom];
     const b = topo.devices[index];
-    if (a && b) topo.links.push({ a: a.name, b: b.name });
+    if (a && b) {
+      if (!modelInfo(a.model).ports?.length || !modelInfo(b.model).ports?.length) {
+        topo.linkFrom = null;
+        renderTopology();
+        return notify("无线终端请在 eNSP 中关联 SSID");
+      }
+      topo.links.push({ a: a.name, b: b.name });
+    }
     topo.linkFrom = null;
     topo.linking = false;
     $("#topoLinkMode", topo.modal).classList.remove("primary");
@@ -342,7 +353,7 @@
     box.innerHTML = "";
     const device = topo.devices[topo.selected];
     if (!device) {
-      box.appendChild(el("p", "studio-empty", "选择设备后在这里编辑名称、型号和 PC 地址。"));
+      box.appendChild(el("p", "studio-empty", "选择设备后在这里编辑名称、型号和终端地址。"));
       return;
     }
     const nameLabel = el("label", null, "设备名");
@@ -387,17 +398,18 @@
         topo.links = topo.links.filter((link) => link.a !== device.name && link.b !== device.name);
       }
       device.model = model.value;
-      if (device.model === "PC" && !device.ip) {
-        device.ip = "192.168.10.10";
-        device.mask = "255.255.255.0";
-        device.gateway = "192.168.10.1";
+      const info = modelInfo(device.model);
+      if (info.endpoint && !device.ip) {
+        device.ip = info.wireless ? "0.0.0.0" : "192.168.10.10";
+        device.mask = info.wireless ? "0.0.0.0" : "255.255.255.0";
+        device.gateway = info.wireless ? "0.0.0.0" : "192.168.10.1";
       }
       renderTopology();
     };
     modelLabel.appendChild(model);
     box.appendChild(modelLabel);
 
-    if (device.model === "PC") {
+    if (modelInfo(device.model).endpoint) {
       [["ip", "IP 地址"], ["mask", "子网掩码"], ["gateway", "默认网关"]].forEach(([key, label]) => {
         const wrapper = el("label", null, label);
         const input = el("input");
@@ -406,6 +418,19 @@
         wrapper.appendChild(input);
         box.appendChild(wrapper);
       });
+    }
+    if (device.model === "AP6050") {
+      [["mac", "AP MAC 地址"], ["serial", "AP 序列号"]].forEach(([key, label]) => {
+        const wrapper = el("label", null, label);
+        const input = el("input");
+        input.value = device[key] || "";
+        input.oninput = () => { device[key] = input.value.trim(); };
+        wrapper.appendChild(input);
+        box.appendChild(wrapper);
+      });
+    }
+    if (modelInfo(device.model).wireless) {
+      box.appendChild(el("p", "studio-note", "在 eNSP 的无线终端窗口选择 SSID 并获取 DHCP 地址。"));
     }
     const remove = el("button", "btn ghost studio-danger", "删除设备");
     remove.onclick = () => {
@@ -455,7 +480,8 @@
     const payload = {
       title, subtitle,
       devices: topo.devices,
-      links: topo.links
+      links: topo.links,
+      txttips: topo.txttips
     };
     if (!topo.copyOnly && topo.existingId) payload.id = topo.existingId;
     topo.busy = true;

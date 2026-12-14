@@ -5,18 +5,10 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE, "config.json")
-USAGE_PATH = os.path.join(BASE, "workspace", "ai_usage.jsonl")
+import local_config
 
-DEFAULT = {
-    "base_url": "https://api.deepseek.com",
-    "model": "deepseek-flash",
-    "api_key": "",
-    "temperature": 0.4,
-    "privacy": "secrets",
-    "cloud_enabled": True,
-}
+BASE = os.path.dirname(os.path.abspath(__file__))
+USAGE_PATH = os.path.join(BASE, "workspace", "ai_usage.jsonl")
 
 TUTOR_PROMPT = """你是「小狮子网络实验陪练」，带一个在岗工程师/认证考生做华为 eNSP 实验。
 
@@ -76,19 +68,44 @@ class Redactor:
                 for m in messages]
 
 
-def load_config():
-    cfg = dict(DEFAULT)
-    if os.path.exists(CONFIG_PATH):
+def load_config(stored=None):
+    if stored is None:
         try:
-            with open(CONFIG_PATH, encoding="utf-8") as f:
-                cfg.update(json.load(f))
-        except Exception:
-            pass
-    key = os.environ.get("DEEPSEEK_API_KEY") or cfg.get("api_key") or ""
-    cfg["api_key"] = key.strip()
+            stored = local_config.read()
+        except (ValueError, OSError):
+            stored = {**local_config.DEFAULT, "cloud_enabled": False}
+    provider = local_config.provider_id(stored)
+    info = local_config.PROVIDERS[provider]
+    try:
+        base_url = local_config.normalize_base(stored.get("base_url", info["base_url"]))
+    except ValueError:
+        base_url = ""
+    model = stored.get("model")
+    model = model.strip() if isinstance(model, str) else ""
+    model = model or info["model"]
+    keys = stored.get("api_keys")
+    valid = base_url and (provider == "custom" or local_config.provider_for_base(base_url) == provider)
+    candidate = ""
+    if valid and model:
+        if isinstance(keys, dict):
+            candidate = keys.get(local_config.key_slot(provider, base_url))
+        elif "provider" not in stored:
+            candidate = stored.get("api_key")
+        if provider == "deepseek":
+            candidate = os.environ.get("DEEPSEEK_API_KEY", "").strip() or candidate
+    key = candidate.strip() if isinstance(candidate, str) else ""
+    cfg = dict(stored)
+    cfg.update({
+        "provider": provider,
+        "provider_label": info["label"],
+        "base_url": base_url if valid else info["base_url"],
+        "model": model,
+        "supports_thinking": bool(info.get("thinking")),
+        "api_key": key,
+    })
     if cfg.get("privacy") not in ("off", "secrets", "strict"):
         cfg["privacy"] = "secrets"
-    cfg["cloud_enabled"] = bool(cfg.get("cloud_enabled", True))
+    cfg["cloud_enabled"] = cfg.get("cloud_enabled", True) is True
     return cfg
 
 
@@ -103,8 +120,16 @@ def cloud_allowed():
 
 def status():
     cfg = load_config()
-    return {"configured": bool(cfg["api_key"]), "cloud": bool(cfg["cloud_enabled"]),
-            "privacy": cfg["privacy"]}
+    return {
+        "configured": bool(cfg["api_key"]),
+        "cloud": bool(cfg["cloud_enabled"]),
+        "privacy": cfg["privacy"],
+        "provider": cfg["provider"],
+        "providerLabel": cfg["provider_label"],
+        "model": cfg["model"],
+        "baseUrl": cfg["base_url"],
+        "providers": local_config.provider_options(),
+    }
 
 
 def prepare_messages(messages, level=None):
@@ -116,6 +141,7 @@ def prepare_messages(messages, level=None):
 def _log_usage(cfg, started, ok, usage=None, error=""):
     row = {
         "ts": time.time(),
+        "provider": cfg["provider"],
         "model": cfg.get("model", ""),
         "privacy": cfg.get("privacy", ""),
         "ok": bool(ok),
@@ -137,6 +163,11 @@ def _log_usage(cfg, started, ok, usage=None, error=""):
         pass
 
 
+def _chat_endpoint(base_url):
+    """Accept either a provider base URL or a pasted full endpoint."""
+    return local_config.normalize_base(base_url) + "/chat/completions"
+
+
 def _request_body(messages, cfg, temperature, max_tokens, system, json_mode, thinking, stream=False):
     system_prompt = system or TUTOR_PROMPT
     if cfg.get("privacy") == "strict":
@@ -152,66 +183,64 @@ def _request_body(messages, cfg, temperature, max_tokens, system, json_mode, thi
         "stream": bool(stream),
         "max_tokens": max_tokens,
     }
-    if thinking is not None:
+    if thinking is not None and cfg.get("supports_thinking"):
         body["thinking"] = {"type": "enabled" if thinking else "disabled"}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     return body
 
 
+def _request(messages, cfg, temperature, max_tokens, system, json_mode, thinking, stream=False):
+    if not cfg["cloud_enabled"]:
+        raise RuntimeError("已开启本地规则模式，云端 AI 请求已关闭。")
+    if not cfg["api_key"]:
+        raise RuntimeError(f"请点击「实验助教」填写 {cfg['provider_label']} API Key。")
+    body = _request_body(messages, cfg, temperature, max_tokens, system, json_mode, thinking, stream)
+    req = urllib.request.Request(_chat_endpoint(cfg["base_url"]), data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    req.add_unredirected_header("Authorization", "Bearer " + cfg["api_key"])
+    return req
+
+
+def _failure(cfg, started, exc):
+    # Some gateways echo the authorization header in the error body.
+    code = getattr(exc, "code", None)
+    _log_usage(cfg, started, False, error=f"HTTP {code}" if code else type(exc).__name__)
+    if isinstance(exc, urllib.error.HTTPError):
+        exc.close()
+        details = {400: "请核对模型名称和接口支持的参数", 401: "请核对该服务商的 API Key",
+                   402: "请检查账户余额", 403: "请检查模型访问权限和 Key 所属区域",
+                   404: "请核对接口地址和模型名称", 429: "请求过于频繁或额度不足"}
+        reason = details.get(code, "服务暂时不可用，请稍后重试")
+        return f"{cfg['provider_label']} 返回 HTTP {code}，{reason}。"
+    if isinstance(exc, RuntimeError):
+        return str(exc)
+    return f"{cfg['provider_label']} 调用失败，请检查网络、接口地址和模型（{type(exc).__name__}）。"
+
+
 def chat(messages, temperature=None, timeout=60, system=None, json_mode=False, max_tokens=8192,
          thinking=None):
     protected, cfg = prepare_messages(messages)
-    if not cfg["api_key"]:
-        return {"ok": False, "error": "还没配 DeepSeek 的 API Key，写到 ensp-ai/config.json 的 api_key 里就行。"}
-    if not cfg["cloud_enabled"]:
-        return {"ok": False, "error": "当前开启了本地规则模式，已阻止云端 AI 请求"}
-    body = _request_body(protected, cfg, temperature, max_tokens, system, json_mode, thinking)
-    req = urllib.request.Request(
-        cfg["base_url"].rstrip("/") + "/chat/completions",
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + cfg["api_key"],
-        },
-        method="POST",
-    )
     started = time.time()
     try:
+        req = _request(protected, cfg, temperature, max_tokens, system, json_mode, thinking)
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8"))
         choice = data["choices"][0]
+        content = choice["message"]["content"]
         _log_usage(cfg, started, True, data.get("usage"))
-        return {"ok": True, "content": choice["message"]["content"],
+        return {"ok": True, "content": content or "",
                 "finish": choice.get("finish_reason", "")}
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        _log_usage(cfg, started, False, error=f"HTTP {e.code}")
-        return {"ok": False, "error": f"DeepSeek 返回 {e.code}：{detail}"}
     except Exception as e:
-        _log_usage(cfg, started, False, error=type(e).__name__)
-        return {"ok": False, "error": f"调用失败：{e}"}
+        return {"ok": False, "error": _failure(cfg, started, e)}
 
 
 def chat_stream(messages, temperature=None, timeout=120, system=None, max_tokens=8192,
                 thinking=None):
     protected, cfg = prepare_messages(messages)
-    if not cfg["api_key"]:
-        raise RuntimeError("还没配 DeepSeek 的 API Key")
-    if not cfg["cloud_enabled"]:
-        raise RuntimeError("当前开启了本地规则模式，已阻止云端 AI 请求")
-    body = _request_body(protected, cfg, temperature, max_tokens, system, None, thinking, stream=True)
-    req = urllib.request.Request(
-        cfg["base_url"].rstrip("/") + "/chat/completions",
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + cfg["api_key"],
-        },
-        method="POST",
-    )
     started = time.time()
     try:
+        req = _request(protected, cfg, temperature, max_tokens, system, False, thinking, stream=True)
         with urllib.request.urlopen(req, timeout=timeout) as response:
             for raw in response:
                 line = raw.decode("utf-8", "replace").strip()
@@ -224,6 +253,8 @@ def chat_stream(messages, temperature=None, timeout=120, system=None, max_tokens
                     payload = json.loads(data)
                 except json.JSONDecodeError:
                     continue
+                if payload.get("error"):
+                    raise RuntimeError(f"{cfg['provider_label']} 返回错误，请检查模型名称和账户额度。")
                 choices = payload.get("choices") or []
                 if not choices:
                     continue
@@ -232,5 +263,4 @@ def chat_stream(messages, temperature=None, timeout=120, system=None, max_tokens
                     yield delta
         _log_usage(cfg, started, True)
     except Exception as e:
-        _log_usage(cfg, started, False, error=type(e).__name__)
-        raise RuntimeError(f"流式调用失败：{e}") from e
+        raise RuntimeError(_failure(cfg, started, e)) from e

@@ -1,5 +1,6 @@
 import contextlib
 import json
+import math
 import os
 import random
 import re
@@ -18,12 +19,13 @@ sys.path.insert(0, BASE)
 import ai
 import ailab
 import doctor as doctor_mod
+import local_config
 import studio
 import terminal_ws
-from ensp_kit import Vrp, build_topo, device_lock
+from ensp_kit import MODELS, Vrp, build_topo, device_lock
 from learning import build_review_plan
 from vrp_config import build_expected, compare_config, parse_config
-from vrp_security import clean_command, clean_plan, resource_path, safe_id
+from vrp_security import READ_ONLY_RE, clean_command, clean_plan, resource_path, safe_id
 
 SESSION_TOKEN = secrets.token_urlsafe(32)
 JSON_LOCK = threading.RLock()
@@ -131,6 +133,8 @@ def get_lab(lab_id):
         except (OSError, json.JSONDecodeError):
             return None
         try:
+            if not isinstance(lab, dict) or not isinstance(lab.get("steps"), list):
+                return None
             if lab.get("id") != lab_id:
                 return None
             safe_id(lab["id"])
@@ -182,24 +186,45 @@ def progress_path(lab_id):
     return resource_path(WORK_DIR, lab_id, ".progress.json")
 
 
+def read_progress(lab_id):
+    """读取并规整进度文件，避免手工编辑/旧版本文件拖垮接口。"""
+    progress = read_json(progress_path(lab_id), {"done": [], "spent": {}})
+    if not isinstance(progress, dict):
+        progress = {}
+    done = progress.get("done")
+    if not isinstance(done, list):
+        done = []
+    progress["done"] = [item for item in done if isinstance(item, str)]
+    spent = progress.get("spent")
+    if not isinstance(spent, dict):
+        spent = {}
+    progress["spent"] = {
+        sid: value for sid, value in spent.items()
+        if isinstance(sid, str) and isinstance(value, dict)
+    }
+    return progress
+
+
 GRADES = os.path.join(WORK_DIR, "grades.json")
 EXAM = os.path.join(WORK_DIR, "exam.json")
 PENALTY = {1: 0.05, 2: 0.12, 3: 0.22}
 
 
 def bump(lab_id, sid, kind, level=0):
-    p = read_json(progress_path(lab_id), {"done": [], "spent": {}})
-    if not isinstance(p, dict):
-        p = {"done": [], "spent": {}}
-    if not isinstance(p.get("done"), list):
-        p["done"] = []
-    p.setdefault("spent", {}).setdefault(sid, {})
-    s = p["spent"][sid]
-    if kind == "hint":
-        s["hint"] = max(s.get("hint", 0), level)
-    else:
-        s[kind] = True
-    write_json(progress_path(lab_id), p)
+    # 读-改-写也必须在同一把锁里，否则同时点提示/答案时会互相覆盖。
+    with JSON_LOCK:
+        p = read_progress(lab_id)
+        p["spent"].setdefault(sid, {})
+        s = p["spent"][sid]
+        if kind == "hint":
+            try:
+                previous = int(s.get("hint", 0))
+            except (TypeError, ValueError):
+                previous = 0
+            s["hint"] = max(previous, level)
+        else:
+            s[kind] = True
+        write_json(progress_path(lab_id), p)
 
 
 def penalty_of(s):
@@ -211,12 +236,14 @@ def penalty_of(s):
 
 
 def grade(lab):
+    if lab.get("sandbox") or lab.get("mode") == "sandbox":
+        return {"ok": False, "error": "沙箱实验不计分，请使用检查、终端或快照功能"}
     st = read_state(lab["id"])
     if not st:
         return {"ok": False, "error": "还没搭环境，交不了卷"}
     if not any(probe(d["port"], 0.3) for d in st.get("devices", []) if d.get("port")):
         return {"ok": False, "error": "一台设备都没起来，先在 eNSP 里启动设备再交卷"}
-    prog = read_json(progress_path(lab["id"]), {"done": [], "spent": {}})
+    prog = read_progress(lab["id"])
     steps = lab.get("steps") or []
     if not steps:
         return {"ok": False, "error": "这个实验没有步骤，交不了卷"}
@@ -226,9 +253,11 @@ def grade(lab):
     for s in steps:
         sp = prog.get("spent", {}).get(s["id"], {})
         r = run_checks(lab, s, record=False, source="grade")
+        if r.get("error"):
+            return {"ok": False, "error": r["error"]}
         pen = penalty_of(sp)
         sc = round(per * (1 - pen), 1) if r["ok"] else 0.0
-        total += sc
+        total += per * (1 - pen) if r["ok"] else 0.0
         reason = ("AI 代做" if sp.get("apply") else
                   "看了答案" if sp.get("answer") else
                   f"提示用了 {sp.get('hint', 0)} 级" if sp.get("hint") else "")
@@ -241,9 +270,12 @@ def grade(lab):
     res = {"ok": True, "score": total, "full": 100, "rows": rows, "at": time.time(),
            "grade": "A" if total >= 90 else "B" if total >= 75 else "C" if total >= 60 else "D",
            "passed": total >= 60}
-    g = read_json(GRADES, {})
-    g[lab["id"]] = {"score": total, "grade": res["grade"], "at": res["at"], "title": lab["title"]}
-    write_json(GRADES, g)
+    with JSON_LOCK:
+        g = read_json(GRADES, {})
+        if not isinstance(g, dict):
+            g = {}
+        g[lab["id"]] = {"score": total, "grade": res["grade"], "at": res["at"], "title": lab["title"]}
+        write_json(GRADES, g)
     record_hist(lab["id"], [{"ts": res["at"], "type": "grade", "score": total, "title": lab["title"]}])
     return res
 
@@ -378,20 +410,48 @@ def _bad_lines(line, out):
     return [f"{line} → {ln.strip()}" for ln in str(out).splitlines() if CMD_BAD.search(ln)]
 
 
+CONFIG_CONFIRM_RE = re.compile(r"(?:\[Y/N\]|\(Y/N\))\s*:?\s*$", re.I)
+WLAN_CONFIRM_COMMAND_RE = re.compile(
+    r"(?:ap-group|regulatory-domain-profile)\s+[A-Za-z0-9_-]{1,32}|country-code\s+[A-Za-z]{2}", re.I)
+
+
+def _config_command(client, line, timeout=30):
+    output = client.cmd(line, timeout)
+    if CONFIG_CONFIRM_RE.search(str(output)):
+        # These WLAN changes may reset the lab AP. Only acknowledge their known prompts.
+        if not WLAN_CONFIRM_COMMAND_RE.fullmatch(line):
+            client.cmd("n", timeout)
+            raise RuntimeError(f"{line} 需要在设备终端确认，请手动执行后继续")
+        output += client.cmd("y", timeout)
+        if CONFIG_CONFIRM_RE.search(str(output)):
+            client.cmd("n", timeout)
+            raise RuntimeError(f"{line} 仍有未处理的设备确认提示")
+    return output
+
+
 def _push_cmds(port, cmds):
     with device_lock(port):
         c = Vrp("127.0.0.1", port, timeout=25)
-        c.open()
-        c.cmd("return", 6)
-        c.cmd("screen-length 0 temporary", 6)
-        bad = []
-        for line in cmds:
-            bad.extend(_bad_lines(str(line).strip(), c.cmd(str(line).strip(), 20)))
-        c.close()
-        return bad
+        try:
+            c.open()
+            c.cmd("return", 6)
+            c.cmd("screen-length 0 temporary", 6)
+            bad = []
+            for line in cmds:
+                bad.extend(_bad_lines(str(line).strip(), _config_command(c, str(line).strip(), 20)))
+            return bad
+        finally:
+            c.close()
 
 
 def inject_lab(lab):
+    # 故障注入是一次性状态迁移；检查、启动和手动注入可能并发到达，
+    # 必须避免两个请求同时下发两遍注入命令。
+    with lab_lock(lab["id"]):
+        return _inject_lab(lab)
+
+
+def _inject_lab(lab):
     st = read_state(lab["id"])
     if not st:
         return {"ok": False, "error": "还没搭环境"}
@@ -447,11 +507,13 @@ def inject_lab(lab):
 
 def build(lab):
     variants = [v for v in lab.get("variants") or [] if isinstance(v, dict)]
+    variant_changed = False
     if variants:
         old_state = read_json(state_path(lab["id"]), {})
         previous = old_state.get("variant") if isinstance(old_state, dict) else None
         choices = [v for v in variants if v.get("id") != previous] or variants
         lab = _apply_variant(lab, random.choice(choices))
+        variant_changed = lab.get("variant_id", "") != (previous or "")
     # 上一次没退干净的设备还占着 2000+ 的 console 口时，从最大的那个端口后面开始分配，避免端口打架
     busy = [p for p in range(2000, 2101) if probe(p, 0.03)]
     base_port = (max(busy) + 1) if busy else 2000
@@ -471,12 +533,26 @@ def build(lab):
         "variant_title": lab.get("variant_title", ""),
     }
     write_json(state_path(lab["id"]), st)
+    if variant_changed:
+        # 变体可能拥有同样的步骤 ID，但目标状态已经不同，旧进度和成绩不能沿用。
+        with JSON_LOCK:
+            write_json(progress_path(lab["id"]), {
+                "done": [], "spent": {}, "variant": lab.get("variant_id", "")
+            })
+            grades = read_json(GRADES, {})
+            if isinstance(grades, dict) and lab["id"] in grades:
+                grades.pop(lab["id"], None)
+                write_json(GRADES, grades)
     opened = False
     if not os.environ.get("ENSP_LAB_NO_OPEN"):
         if _ensp_running() and not busy:
             _kill_ensp()
         try:
-            os.startfile(path)
+            install = doctor_mod.find_ensp()
+            if install:
+                os.startfile(os.path.join(install, "eNSP_Client.exe"), arguments=f'"{path}"')
+            else:
+                os.startfile(path)
             opened = True
         except Exception:
             pass
@@ -491,7 +567,7 @@ def probe(port, timeout=0.5):
     try:
         s.connect(("127.0.0.1", port))
         return True
-    except OSError:
+    except (OSError, TypeError, ValueError, OverflowError):
         return False
     finally:
         s.close()
@@ -512,16 +588,18 @@ def status(lab_id):
             "total": sum(1 for d in devs if d.get("port"))}
 
 
-def console(port, cmds, ready_timeout=25):
+def console(port, cmds, ready_timeout=25, command_timeout=30):
     with device_lock(port):
         c = Vrp("127.0.0.1", port, timeout=ready_timeout)
-        c.open()
-        c.cmd("screen-length 0 temporary", 6)
-        outs = []
-        for cmd in cmds:
-            outs.append((cmd, c.cmd(cmd, 30)))
-        c.close()
-        return outs
+        try:
+            c.open()
+            c.cmd("screen-length 0 temporary", 6)
+            outs = []
+            for cmd in cmds:
+                outs.append((cmd, c.cmd(cmd, command_timeout)))
+            return outs
+        finally:
+            c.close()
 
 
 def hist_path(lab_id):
@@ -533,11 +611,13 @@ def record_hist(lab_id, entries):
         return False
     try:
         os.makedirs(HIST_DIR, exist_ok=True)
-        d = read_json(hist_path(lab_id), [])
-        if not isinstance(d, list):
-            d = []
-        d.extend(entries)
-        write_json(hist_path(lab_id), d[-400:])
+        # 读-改-写必须保持在同一把锁里，否则并发检查会互相覆盖历史。
+        with JSON_LOCK:
+            d = read_json(hist_path(lab_id), [])
+            if not isinstance(d, list):
+                d = []
+            d.extend(entries)
+            write_json(hist_path(lab_id), d[-400:])
         return True
     except Exception as e:
         print(f"[hist] 写历史失败 {lab_id}: {e}", file=sys.stderr)
@@ -551,15 +631,54 @@ def check_retry_policy(check):
     default_attempts = 4 if is_peer else 3 if is_reachability else 1
     try:
         attempts = int(check.get("attempts", default_attempts))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         attempts = default_attempts
     attempts = max(1, min(attempts, 6))
     try:
         wait = float(check.get("retry_wait", 5 if is_peer else 3))
     except (TypeError, ValueError):
         wait = 3.0
+    if not math.isfinite(wait):
+        wait = 5.0 if is_peer else 3.0
     wait = max(0.0, min(wait, 15.0))
     return attempts, wait
+
+
+def _expected_in_output(output, expected):
+    """匹配检查回显，避免 0.00% 命中 100.00% 这类数字子串。"""
+    expected = str(expected)
+    if not expected:
+        return False
+    # VRP 的表格用空格对齐列，列宽会随型号和本行内容变化。
+    pattern = r"[ \t]+".join(re.escape(part) for part in re.split(r"[ \t]+", expected))
+    if expected[0].isdigit():
+        pattern = r"(?<![0-9.])" + pattern
+    if expected[-1].isdigit():
+        pattern += r"(?![0-9.])"
+    return re.search(pattern, str(output)) is not None
+
+
+def _check_expectations(cmd, output, check):
+    # 管道过滤词也会出现在命令回显里，不能用它证明存在匹配的数据行。
+    lines = output.splitlines()
+    if lines and re.sub(r"^(?:<[^>]+>|\[[^\]]+\])", "", lines[0].strip()).strip() == cmd:
+        lines.pop(0)
+    body = "\n".join(lines)
+    if "expect_any" in check:
+        choices = check["expect_any"]
+        if any(_expected_in_output(body, x) for x in choices):
+            return True, ""
+        return False, "期望出现其中之一：" + " / ".join(map(str, choices))
+
+    exp = check["expect"] if isinstance(check["expect"], list) else [check["expect"]]
+    records = [body]
+    if cmd.lower() == "display nat session all" and len(exp) > 1:
+        # 源、目的和转换后地址须来自同一条会话。
+        records = re.split(r"(?im)(?=^[ \t]*Protocol[ \t]*:)", body)
+    missing = min(([x for x in exp if not _expected_in_output(row, x)] for row in records), key=len)
+    if not exp or missing:
+        return False, "期望包含：" + " / ".join(map(str, missing))
+    return True, ""
 
 
 def run_checks(lab, step, record=True, source="check"):
@@ -567,7 +686,10 @@ def run_checks(lab, step, record=True, source="check"):
     if not st:
         return {"ok": False, "error": "环境还没搭，先点「一键搭建」"}
     if lab.get("mode") == "troubleshoot" and lab.get("inject") and not st.get("injected"):
-        inject_lab(lab)
+        injected = inject_lab(lab)
+        if not injected.get("ok"):
+            return {"ok": False, "error": injected.get("error", "故障注入失败"),
+                    "results": [], "injection": injected}
         st = read_state(lab["id"]) or st
     results = []
     cks = list(step.get("check", [])) + [dict(x, keep=True) for x in step.get("keep", [])]
@@ -592,7 +714,8 @@ def run_checks(lab, step, record=True, source="check"):
         attempts, retry_wait = check_retry_policy(ck)
         for attempt in range(1, attempts + 1):
             try:
-                _, out = console(port, [cmd], ck.get("timeout", 25))[0]
+                _, out = console(port, [cmd], ck.get("timeout", 25),
+                                 command_timeout=ck.get("timeout", 30))[0]
             except Exception as e:
                 item["message"] = f"连接 {ck['dev']} 失败：{e}"
                 if attempt < attempts:
@@ -602,20 +725,13 @@ def run_checks(lab, step, record=True, source="check"):
                 results.append(item)
                 break
             item["output"] = out.strip()
-            if "expect_any" in ck:
-                item["pass"] = any(x in out for x in ck["expect_any"])
-                item["message"] = "期望出现其中之一：" + " / ".join(ck["expect_any"])
-            else:
-                exp = ck["expect"] if isinstance(ck["expect"], list) else [ck["expect"]]
-                missing = [x for x in exp if x not in out]
-                item["pass"] = not missing
-                item["message"] = "期望包含：" + " / ".join(exp) if missing else ""
+            item["pass"], item["message"] = _check_expectations(cmd, item["output"], ck)
             if item["pass"] or attempt >= attempts:
                 item["attempts"] = attempt
                 results.append(item)
                 break
             time.sleep(retry_wait)
-    ok = all(r["pass"] for r in results)
+    ok = bool(results) and all(r["pass"] for r in results)
     for r in results:
         if r.get("keep") and not r["pass"]:
             r["message"] = "原有业务被破坏了：" + (r.get("message") or r["cmd"])
@@ -630,12 +746,11 @@ def run_checks(lab, step, record=True, source="check"):
         if ent:
             record_hist(lab["id"], ent)
     if ok and record:
-        prog = read_json(progress_path(lab["id"]), {"done": [], "spent": {}})
-        if not isinstance(prog, dict) or not isinstance(prog.get("done"), list):
-            prog = {"done": [], "spent": {}}
-        if step["id"] not in prog["done"]:
-            prog["done"].append(step["id"])
-        write_json(progress_path(lab["id"]), prog)
+        with JSON_LOCK:
+            prog = read_progress(lab["id"])
+            if step["id"] not in prog["done"]:
+                prog["done"].append(step["id"])
+            write_json(progress_path(lab["id"]), prog)
     return {"ok": ok, "results": results}
 
 
@@ -647,6 +762,8 @@ def apply_step(lab, step):
         plan = clean_plan(step.get("apply") or {})
     except ValueError as e:
         return {"ok": False, "error": "配置未通过安全检查：" + str(e), "report": []}
+    if not any(commands for commands in plan.values()):
+        return {"ok": False, "error": "这一步没有可执行的配置", "report": []}
     report = []
     for dev, cmds in plan.items():
         port = st["ports"].get(dev)
@@ -656,13 +773,15 @@ def apply_step(lab, step):
         try:
             with device_lock(port):
                 c = Vrp("127.0.0.1", port, timeout=25)
-                c.open()
-                c.cmd("return", 6)
-                c.cmd("screen-length 0 temporary", 6)
-                bad = []
-                for line in cmds:
-                    bad.extend(_bad_lines(line, c.cmd(line, 30)))
-                c.close()
+                try:
+                    c.open()
+                    c.cmd("return", 6)
+                    c.cmd("screen-length 0 temporary", 6)
+                    bad = []
+                    for line in cmds:
+                        bad.extend(_bad_lines(line, _config_command(c, line, 30)))
+                finally:
+                    c.close()
             audit_commands(lab["id"], dev, cmds, "apply", not bad)
             report.append({"dev": dev, "ok": not bad, "message": "" if not bad else "；".join(bad)})
         except Exception as e:
@@ -675,8 +794,10 @@ def ai_apply(lab, step):
     if not st:
         return {"ok": False, "error": "环境还没搭"}
     plan = step.get("apply", {})
-    if not plan:
+    if not plan or not any(commands for commands in plan.values()):
         return {"ok": False, "error": "这一步没有可执行的配置"}
+    if all(READ_ONLY_RE.match(str(cmd).strip()) for cmds in plan.values() for cmd in cmds):
+        return {**apply_step(lab, step), "ai": False, "read_only": True}
     cfg = ai.load_config()
     if not ai.ready() or not cfg.get("cloud_enabled", True) or cfg.get("privacy") == "strict":
         r = apply_step(lab, step)
@@ -760,13 +881,15 @@ def ai_apply(lab, step):
         try:
             with device_lock(port):
                 c = Vrp("127.0.0.1", port, timeout=25)
-                c.open()
-                c.cmd("return", 6)
-                c.cmd("screen-length 0 temporary", 6)
-                bad = []
-                for line in cmds:
-                    bad.extend(_bad_lines(line, c.cmd(line, 30)))
-                c.close()
+                try:
+                    c.open()
+                    c.cmd("return", 6)
+                    c.cmd("screen-length 0 temporary", 6)
+                    bad = []
+                    for line in cmds:
+                        bad.extend(_bad_lines(line, _config_command(c, line, 30)))
+                finally:
+                    c.close()
             audit_commands(lab["id"], dev, cmds, "ai", not bad)
             report.append({"dev": dev, "ok": not bad, "message": "" if not bad else "；".join(bad),
                            "cmds": cmds})
@@ -775,11 +898,18 @@ def ai_apply(lab, step):
 
     time.sleep(1)
     d2 = diff_step(lab, step)
-    return {"ok": all(r["ok"] for r in report), "ai": True, "report": report, "diff": d2,
+    diff_reports = d2.get("reports") or []
+    complete = (
+        bool(report) and all(r["ok"] for r in report) and
+        bool(d2.get("ok")) and bool(diff_reports) and
+        all(r.get("ok") and not r.get("missing") for r in diff_reports)
+    )
+    return {"ok": complete, "ai": True, "report": report, "diff": d2,
             "plan": ai_plan, "blocked": blocked}
 
 
 JOBS = {}
+JOBS_LOCK = threading.Lock()
 
 
 def prompt_ready(port, timeout=90):
@@ -790,8 +920,10 @@ def prompt_ready(port, timeout=90):
             try:
                 with device_lock(port):
                     c = Vrp("127.0.0.1", port, timeout=8)
-                    text = c.open()
-                    c.close()
+                    try:
+                        text = c.open()
+                    finally:
+                        c.close()
                 if PROMPT.search((text or "").strip()[-120:]):
                     return True
             except Exception:
@@ -863,12 +995,17 @@ def autoplay(lab_id):
 
 
 def start_autoplay(lab_id):
-    if JOBS.get(lab_id, {}).get("state") in ("running", "wait"):
-        return JOBS[lab_id]
-    JOBS[lab_id] = {"state": "running", "stage": "build", "log": [], "results": [],
-                    "ready": 0, "total": 0, "error": ""}
+    if not get_lab(lab_id):
+        return {"state": "failed", "stage": "build", "log": [], "results": [],
+                "ready": 0, "total": 0, "error": "没有这个实验"}
+    with JOBS_LOCK:
+        if JOBS.get(lab_id, {}).get("state") in ("running", "wait"):
+            return JOBS[lab_id]
+        JOBS[lab_id] = {"state": "running", "stage": "build", "log": [], "results": [],
+                        "ready": 0, "total": 0, "error": ""}
+        job = JOBS[lab_id]
     threading.Thread(target=autoplay, args=(lab_id,), daemon=True).start()
-    return JOBS[lab_id]
+    return job
 
 
 def discover_ports(lab):
@@ -883,10 +1020,12 @@ def discover_ports(lab):
         try:
             with device_lock(port):
                 c = Vrp("127.0.0.1", port, timeout=5)
-                c.open()
-                c.cmd("screen-length 0 temporary", 4)
-                out = c.cmd("display current-configuration | include sysname", 8)
-                c.close()
+                try:
+                    c.open()
+                    c.cmd("screen-length 0 temporary", 4)
+                    out = c.cmd("display current-configuration | include sysname", 8)
+                finally:
+                    c.close()
             m = re.search(r"sysname\s+(\S+)", out)
             if m:
                 name = m.group(1).strip()
@@ -916,7 +1055,11 @@ def save_all(lab):
     if not st:
         return {"ok": False, "error": "还没搭环境"}
     report, skipped = [], []
+    models = {d["name"]: d["model"] for d in st.get("devices", [])}
     for name, port in st["ports"].items():
+        if models.get(name) == "AP6050":
+            skipped.append({"dev": name, "message": "Fit AP 的业务配置由 AC 保存"})
+            continue
         if not port:
             skipped.append({"dev": name, "message": "没有命令行口（PC 这类设备不需要保存）"})
             continue
@@ -926,14 +1069,16 @@ def save_all(lab):
         try:
             with device_lock(port):
                 c = Vrp("127.0.0.1", port, timeout=20)
-                c.open()
-                c.cmd("return", 6)
-                out = c.cmd("save", 15)
-                if re.search(r"\(y/n\)|\[Y/N\]", out):
-                    out += c.cmd("y", 25)
-                if re.search(r"file name|文件名|\[vrpcfg", out, re.I):
-                    out += c.cmd("", 25)
-                c.close()
+                try:
+                    c.open()
+                    c.cmd("return", 6)
+                    out = c.cmd("save", 15)
+                    if re.search(r"\(y/n\)|\[Y/N\]", out, re.I):
+                        out += c.cmd("y", 25)
+                    if re.search(r"file name|文件名|\[vrpcfg", out, re.I):
+                        out += c.cmd("", 25)
+                finally:
+                    c.close()
             good = bool(re.search(r"successfully|成功|had been saved", out, re.I))
             report.append({"dev": name, "ok": good, "message": "" if good else out.strip()[-120:]})
         except Exception as e:
@@ -1007,12 +1152,108 @@ def _ensp_hwnd(restore=False):
     return (hwnd, left, top, w, h)
 
 
-def _cfg_path():
-    return os.path.join(BASE, "config.json")
+def _ai_changes(data, stored=None):
+    if not {"provider", "model", "base_url", "api_key"}.intersection(data):
+        return {}
+    if stored is None:
+        stored = local_config.read()
+    current = ai.load_config(stored)
+    current_provider = current["provider"]
+    provider = data.get("provider", current_provider)
+    if not isinstance(provider, str) or provider not in local_config.PROVIDERS:
+        raise ValueError("AI 服务商选项无效。")
+    info = local_config.PROVIDERS[provider]
+
+    changes = {"provider": provider}
+    if provider == "custom":
+        raw_url = data.get("base_url")
+        if raw_url is None and current_provider == "custom":
+            raw_url = current.get("base_url", "")
+        base_url = local_config.normalize_base(raw_url or "")
+    else:
+        # A preset cannot retain the old provider's URL after a switch.
+        base_url = info["base_url"]
+    changes["base_url"] = base_url
+
+    model = data.get("model", current["model"] if provider == current_provider else info["model"])
+    if not isinstance(model, str) or not model.strip() or not model.isprintable() or len(model) > 200:
+        raise ValueError("模型名称不能为空，且不能超过 200 个字符。")
+    changes["model"] = model.strip()
+
+    keys = stored.get("api_keys")
+    keys = dict(keys) if isinstance(keys, dict) else {}
+    legacy_key = stored.get("api_key")
+    if ("provider" not in stored and "api_keys" not in stored and current["base_url"]
+            and isinstance(legacy_key, str) and legacy_key.strip()):
+        keys[local_config.key_slot(current_provider, current["base_url"])] = legacy_key.strip()
+        changes["api_key"] = ""
+    slot = local_config.key_slot(provider, base_url)
+    if "api_key" in data:
+        if not isinstance(data["api_key"], str):
+            raise ValueError("请输入 API Key。")
+        key = data["api_key"].strip()
+        if len(key) > 2048 or (key and not re.fullmatch(r"[!-~]+", key)):
+            raise ValueError("请检查 API Key 是否完整，且不含空格和换行。")
+        if key:
+            keys[slot] = key
+    changes["api_keys"] = keys
+    if data.get("cloud_enabled") is True and not ai.load_config({**stored, **changes})["api_key"]:
+        raise ValueError(f"请填写 {info['label']} 的 API Key，或关闭云端 AI 使用本地规则。")
+    return changes
 
 
-def _load_cfg():
-    return read_json(_cfg_path(), {})
+def _public_ai_status():
+    status = ai.status()
+    return {
+        "ai": status["configured"],
+        "aiCloud": status["cloud"],
+        "aiPrivacy": status["privacy"],
+        "aiProvider": status["provider"],
+        "aiProviderLabel": status["providerLabel"],
+        "aiModel": status["model"],
+        "aiBaseUrl": status["baseUrl"],
+        "aiProviders": status["providers"],
+    }
+
+
+def _ai_missing_key_message():
+    return f"还没配 {ai.status()['providerLabel']} 的 API Key；也可以在助教设置中启用本地规则模式"
+
+
+def _update_config(changes, *, settings=None):
+    with JSON_LOCK:
+        cfg = local_config.read()
+        if settings is not None:
+            cfg.update(_ai_changes(settings, cfg))
+        cfg.update(changes)
+        write_json(local_config.PATH, cfg)
+
+
+def environment_settings():
+    result = {"configPath": local_config.PATH}
+    try:
+        cfg = local_config.read()
+    except (OSError, ValueError) as exc:
+        return {**result, "ok": False, "error": local_config.error_message(exc)}
+    return {**result, "ok": True,
+            "ensp_path": doctor_mod.installation_path(cfg["ensp_path"], "eNSP_Client.exe"),
+            "vbox_path": doctor_mod.installation_path(cfg["vbox_path"], "VBoxManage.exe"),
+            "detected": {"ensp_path": doctor_mod.find_ensp(cfg), "vbox_path": doctor_mod.find_vbox(cfg)}}
+
+
+def _installation_changes(data):
+    changes = {}
+    for key, exe in (("ensp_path", "eNSP_Client.exe"), ("vbox_path", "VBoxManage.exe")):
+        if key not in data:
+            continue
+        value = data[key]
+        if not isinstance(value, str) or len(value) > 4096:
+            raise ValueError(f"请填写 {exe} 的完整路径。")
+        path = doctor_mod.installation_path(value, exe)
+        if value.strip() and not path:
+            raise ValueError(f"在指定位置找不到 {exe}，请检查安装目录或粘贴文件的完整路径。")
+        changes[key] = path
+    return changes
 
 
 def calibrate_capture(wait=3):
@@ -1031,11 +1272,10 @@ def calibrate_capture(wait=3):
     if not (0 <= dx <= w and 0 <= dy <= h):
         return {"ok": False, "error": f"鼠标不在 eNSP 窗口里（落在 {dx},{dy}），把指针放到启动按钮上再试",
                 "window": [left, top, w, h]}
-    cfg = _load_cfg()
-    cfg["start_offset"] = [dx, dy]
-    cfg["start_offset_rect"] = [w, h]
-    cfg["start_offset_at"] = time.time()
-    write_json(_cfg_path(), cfg)
+    try:
+        _update_config({"start_offset": [dx, dy], "start_offset_rect": [w, h], "start_offset_at": time.time()})
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": local_config.error_message(exc)}
     return {"ok": True, "offset": [dx, dy], "window": [left, top, w, h]}
 
 
@@ -1152,11 +1392,11 @@ def _calib_worker(timeout=90):
         time.sleep(2)
 
     if ports and CALIB["ready"] == len(ports):
-        cfg = _load_cfg()
-        cfg["start_offset"] = CALIB["offset"]
-        cfg["start_offset_rect"] = [w, h]
-        cfg["start_offset_at"] = time.time()
-        write_json(_cfg_path(), cfg)
+        try:
+            _update_config({"start_offset": CALIB["offset"], "start_offset_rect": [w, h], "start_offset_at": time.time()})
+        except (OSError, ValueError) as exc:
+            CALIB.update(state="failed", msg=local_config.error_message(exc))
+            return
         CALIB.update(state="done", msg=f"记下了，{len(ports)} 台设备已经起来")
     else:
         CALIB.update(state="failed",
@@ -1182,7 +1422,7 @@ def _click_start(offset=None):
     if left <= -30000:
         return {"ok": False, "error": "eNSP 最小化了，先还原窗口再点启动"}
     if not offset:
-        cfg = _load_cfg()
+        cfg = local_config.load()
         offset = tuple(cfg.get("start_offset") or (659, 56))
         rect = cfg.get("start_offset_rect")
         if rect and (abs(rect[0] - w) > 24 or abs(rect[1] - h) > 24):
@@ -1365,7 +1605,8 @@ def capture_lab_snapshot(lab, label="", protect_ids=None):
     st = read_state(lab["id"])
     if not st:
         return {"ok": False, "error": "还没搭环境，先打开并启动设备"}
-    console_devices = [d for d in lab.get("devices", []) if d.get("model") != "PC"]
+    console_devices = [d for d in lab.get("devices", [])
+                       if MODELS.get(d.get("model"), {}).get("console")]
     snap = {}
     for device in console_devices:
         port = st.get("ports", {}).get(device["name"])
@@ -1425,18 +1666,20 @@ def restore_lab_snapshot(lab, snapshot):
         try:
             with device_lock(port):
                 c = Vrp("127.0.0.1", port, timeout=25)
-                c.open()
-                c.cmd("return", 6)
-                c.cmd("screen-length 0 temporary", 6)
-                for line in ["system-view"] + commands + ["return"]:
-                    out = c.cmd(line, 30)
-                    for issue in _bad_lines(line, out):
-                        if studio.restore_issue_is_warning(line, issue):
-                            warnings.append(issue)
-                        else:
-                            failures.append(issue)
-                _, actual = c.cmd("display current-configuration", 30)
-                c.close()
+                try:
+                    c.open()
+                    c.cmd("return", 6)
+                    c.cmd("screen-length 0 temporary", 6)
+                    for line in ["system-view"] + commands + ["return"]:
+                        out = _config_command(c, line, 30)
+                        for issue in _bad_lines(line, out):
+                            if studio.restore_issue_is_warning(line, issue):
+                                warnings.append(issue)
+                            else:
+                                failures.append(issue)
+                    actual = c.cmd("display current-configuration", 30)
+                finally:
+                    c.close()
             missing = studio.verify_snapshot_config(info.get("config", ""), actual)
             if missing:
                 failures.extend("恢复后未找到：" + line for line in missing[:10])
@@ -1497,7 +1740,7 @@ def diagnose(lab, step):
         return {"ok": True, "content": local_diagnosis(lab, step), "read": [],
                 "local": True}
     if not ai.ready():
-        return {"ok": False, "error": "还没配 DeepSeek 的 Key；也可以在助教设置中启用本地规则模式"}
+        return {"ok": False, "error": _ai_missing_key_message()}
     snap = collect_snapshot(lab)
     if not snap:
         return {"ok": False, "error": "设备都还没起来，先把 eNSP 里的设备启动起来"}
@@ -1588,6 +1831,40 @@ def kb_add(title, level="HCIA", cat="交换"):
     return {"ok": True, "id": kid, "title": d.get("title")}
 
 
+def _read_step_config(port, want):
+    """Read operational values which VRP omits from current-configuration at defaults."""
+    actual = parse_config(console(port, ["display current-configuration"], 20)[0][1])
+    for path, group in want.items():
+        missing = set(group["lines"]) - set(actual.get(path, {}).get("lines", []))
+        if not missing:
+            continue
+        if not path and "stp enable" in missing:
+            if "stp enable" in actual.get((), {}).get("negations", []):
+                continue
+            output = console(port, ["display stp brief"], 20)[0][1]
+            if re.search(r"\b(?:ROOT|DESI|ALTE|BACK)\s+(?:FORWARDING|LEARNING|DISCARDING)\b", output):
+                actual.setdefault(path, {"lines": [], "negations": []})["lines"].append("stp enable")
+        elif len(path) == 2 and path[0] == "wlan":
+            profile = re.fullmatch(r"(regulatory-domain|security)-profile ([a-z0-9_-]{1,32})", path[1])
+            if not profile:
+                continue
+            kind, name = profile.groups()
+            command = f"display {kind}-profile name {name}"
+            output = console(port, [command], 20)[0][1]
+            if kind == "regulatory-domain":
+                country = re.search(r"Country code\s*:\s*([A-Z]{2})\b", output)
+                if not country:
+                    continue
+                value = "country-code " + country.group(1)
+            elif _expected_in_output(output, "Security policy : Open system"):
+                value = "security open"
+            else:
+                continue
+            if value in missing:
+                actual.setdefault(path, {"lines": [], "negations": []})["lines"].append(value)
+    return actual
+
+
 def diff_step(lab, step):
     st = read_state(lab["id"])
     if not st:
@@ -1596,22 +1873,31 @@ def diff_step(lab, step):
         plan = clean_plan(step.get("apply") or {})
     except ValueError as e:
         return {"ok": False, "error": "标准配置未通过安全检查：" + str(e)}
-    if not plan:
-        return {"ok": False, "error": "这一步没有标准配置可比"}
+    plan = {dev: [cmd for cmd in cmds if not READ_ONLY_RE.match(cmd)] for dev, cmds in plan.items()}
+    if not any(plan.values()):
+        return {"ok": False, "error": "这一步没有配置项，请用「检查」核对设备运行状态。"}
     reports = []
     for dev, cmds in plan.items():
+        if not cmds:
+            continue
         port = st["ports"].get(dev)
         if not port or not probe(port, 0.3):
             reports.append({"dev": dev, "ok": False, "error": "设备没起来"})
             continue
         try:
-            _, text = console(port, ["display current-configuration"], 20)[0]
+            want = build_expected(cmds)
+            have = _read_step_config(port, want)
         except Exception as e:
             reports.append({"dev": dev, "ok": False, "error": str(e)})
             continue
-        want = build_expected(cmds)
-        have = parse_config(text)
-        result = compare_config(want, have)
+        # 同一接口的地址、路由与 NAT 常分散在不同步骤，按设备和接口排除已知配置。
+        allowed = {}
+        for other in lab.get("steps", []):
+            commands = (other.get("apply") or {}).get(dev, [])
+            for path, group in build_expected(commands).items():
+                if path in want:
+                    allowed.setdefault(path, set()).update(group["lines"])
+        result = compare_config(want, have, allowed)
         reports.append({"dev": dev, "ok": True, **result})
     return {"ok": True, "reports": reports}
 
@@ -1915,6 +2201,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_terminal()
         if path == "/api/session":
             return self.send_json({"ok": True, "token": SESSION_TOKEN})
+        if path == "/api/environment":
+            if not self._authorized():
+                return self.send_json({"ok": False, "error": "请刷新页面后重试"}, 403)
+            return self.send_json(environment_settings())
+        if path == "/api/ai/providers":
+            if not self._authorized():
+                return self.send_json({"ok": False, "error": "请刷新页面后重试"}, 403)
+            return self.send_json({"ok": True, **_public_ai_status()})
         if path == "/api/topology/capabilities":
             return self.send_json({"ok": True, "models": studio.capabilities()})
         m = re.fullmatch(r"/api/lab/([^/]+)/snapshots", path)
@@ -1976,12 +2270,9 @@ class Handler(BaseHTTPRequestHandler):
                 prog["done"] = []
             return self.send_json({"ok": True, "lab": public_lab(lab), "progress": prog})
         if path == "/api/labs":
-            ai_status = ai.status()
             return self.send_json({"ok": True, "labs": list_labs(),
-                                   "ai": ai_status["configured"],
-                                   "aiCloud": ai_status["cloud"],
-                                   "aiPrivacy": ai_status["privacy"],
-                                   "calibrated": bool(_load_cfg().get("start_offset"))})
+                                   **_public_ai_status(),
+                                   "calibrated": bool(local_config.load().get("start_offset"))})
         if path == "/api/exam":
             return self.send_json(exam_view())
         if path == "/manual.md":
@@ -2033,6 +2324,8 @@ class Handler(BaseHTTPRequestHandler):
 
         m = re.fullmatch(r"/api/lab/([^/]+)/status", path)
         if m:
+            if not get_lab(m.group(1)):
+                return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
             return self.send_json({"ok": True, **status(m.group(1))})
         m = re.fullmatch(r"/api/lab/([^/]+)/mermaid", path)
         if m:
@@ -2151,28 +2444,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "没有这个快照"}, 404)
             return self.send_json({"ok": True})
 
+        if path == "/api/config/open-folder":
+            try:
+                os.startfile(os.path.dirname(local_config.PATH))
+            except (AttributeError, OSError):
+                return self.send_json({"ok": False, "error": "无法打开文件夹，请复制上方路径到文件资源管理器。"})
+            return self.send_json({"ok": True})
+
         if path == "/api/config":
-            cfg_path = os.path.join(BASE, "config.json")
-            cfg = read_json(cfg_path, {})
-            if "api_key" in data:
-                key = str(data.get("api_key") or "").strip()
-                if len(key) > 300:
-                    return self.send_json({"ok": False, "error": "API Key 过长"}, 400)
-                if key:
-                    cfg["api_key"] = key
+            try:
+                changes = _installation_changes(data)
+            except ValueError as exc:
+                return self.send_json({"ok": False, "error": str(exc)}, 400)
             if "privacy" in data:
                 privacy = str(data.get("privacy") or "")
                 if privacy not in ("off", "secrets", "strict"):
                     return self.send_json({"ok": False, "error": "隐私级别无效"}, 400)
-                cfg["privacy"] = privacy
+                changes["privacy"] = privacy
             if "cloud_enabled" in data:
                 if not isinstance(data.get("cloud_enabled"), bool):
                     return self.send_json({"ok": False, "error": "cloud_enabled 必须是布尔值"}, 400)
-                cfg["cloud_enabled"] = data["cloud_enabled"]
-            write_json(cfg_path, cfg)
-            ai_status = ai.status()
-            return self.send_json({"ok": True, "ai": ai_status["configured"],
-                                   "aiCloud": ai_status["cloud"], "aiPrivacy": ai_status["privacy"]})
+                changes["cloud_enabled"] = data["cloud_enabled"]
+            try:
+                _update_config(changes, settings=data)
+            except (OSError, ValueError) as exc:
+                return self.send_json({"ok": False, "error": local_config.error_message(exc)},
+                                      500 if isinstance(exc, OSError) else 400)
+            return self.send_json({"ok": True, **_public_ai_status(),
+                                   "pathsReady": bool(doctor_mod.find_ensp() and doctor_mod.find_vbox())})
 
         if path == "/api/doctor":
             items = doctor_mod.check_all()
@@ -2203,17 +2502,23 @@ class Handler(BaseHTTPRequestHandler):
 
         m = re.fullmatch(r"/api/lab/([^/]+)/reset-spent", path)
         if m:
+            if not get_lab(m.group(1)):
+                return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
             try:
                 progress = progress_path(m.group(1))
             except ValueError:
                 return self.send_json({"ok": False, "error": "实验 ID 无效"}, 400)
-            p2 = read_json(progress, {"done": [], "spent": {}})
-            p2["spent"] = {}
-            write_json(progress, p2)
+            with JSON_LOCK:
+                p2 = read_progress(m.group(1))
+                p2["spent"] = {}
+                write_json(progress, p2)
             return self.send_json({"ok": True})
 
         if path == "/api/exam":
-            ids = [i for i in (data.get("lab_ids") or []) if get_lab(i)]
+            raw_ids = data.get("lab_ids")
+            if not isinstance(raw_ids, list):
+                return self.send_json({"ok": False, "error": "lab_ids 必须是数组"}, 400)
+            ids = [i for i in raw_ids if isinstance(i, str) and get_lab(i)]
             write_json(EXAM, {"labs": ids, "at": time.time()})
             return self.send_json(exam_view())
 
@@ -2221,6 +2526,8 @@ class Handler(BaseHTTPRequestHandler):
             brief = str(data.get("brief") or "").strip()
             if len(brief) < 4:
                 return self.send_json({"ok": False, "error": "多说两句，比如「练链路聚合和 VLAN 互通」"})
+            if len(brief) > 4000:
+                return self.send_json({"ok": False, "error": "需求描述不能超过 4000 个字符"}, 400)
             r = ailab.generate(brief)
             if not r.get("ok"):
                 return self.send_json(r)
@@ -2361,8 +2668,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "local": True,
                                    "content": local_chat_answer(lab, step, question)})
         if not ai.ready():
-            return self.send_json({"ok": False,
-                                   "error": "还没配 DeepSeek 的 Key；也可以在助教设置中启用本地规则模式"})
+            return self.send_json({"ok": False, "error": _ai_missing_key_message()})
         return self.send_json(ai.chat(msgs, timeout=120))
 
     def handle_chat_stream(self, data):
@@ -2371,7 +2677,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "local": True,
                                    "content": local_chat_answer(lab, step, question)})
         if not ai.ready():
-            return self.send_json({"ok": False, "error": "还没配 DeepSeek 的 Key"})
+            return self.send_json({"ok": False, "error": _ai_missing_key_message()})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -2440,6 +2746,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global PORT
+    try:
+        created = local_config.ensure()
+        print("已创建配置文件" if created else "配置文件", local_config.PATH)
+    except OSError as exc:
+        print(local_config.error_message(exc))
     base = int(os.environ.get("ENSP_LAB_PORT", "7317"))
     srv = None
     for p in range(base, base + 12):
@@ -2453,7 +2764,13 @@ def main():
         print(f"端口 {base}-{base+11} 都被占用了，换个端口再试")
         return
     print(f"网络实验陪练已启动： http://127.0.0.1:{PORT}")
-    print("DeepSeek：" + ("已配置" if ai.ready() else "未配置（config.json 里填 api_key）"))
+    provider_status = ai.status()
+    if not provider_status["cloud"]:
+        print("实验助教已启用本地规则模式。")
+    elif provider_status["configured"]:
+        print(f"{provider_status['providerLabel']} 已配置")
+    else:
+        print("使用云端助教时，点击「实验助教」选择服务商并填写对应的 API Key。")
     try:
         with open(os.path.join(BASE, "app.pid"), "w") as f:
             f.write(str(os.getpid()))

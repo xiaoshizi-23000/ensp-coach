@@ -51,7 +51,27 @@ MODELS = {
         "extra": "",
         "console": False,
     },
+    "AC6005": {
+        "slots": [("slot17", 1, [("Ethernet", "GE", 8)])],
+        "extra": "",
+        "console": True,
+    },
+    "AP6050": {
+        "slots": [("slot17", 1, [("Ethernet", "GE", 2)])],
+        "extra": "",
+        "console": True,
+    },
+    "STA": {"slots": [("slot17", 1, [])], "extra": "", "console": False},
+    "Cellphone": {"slots": [("slot17", 1, [])], "extra": "", "console": False},
+    "Server": {
+        "slots": [("slot17", 1, [("Ethernet", "Ethernet", 1)])],
+        "extra": "",
+        "console": False,
+    },
 }
+
+ENDPOINT_MODELS = {"PC", "Server", "STA", "Cellphone"}
+WIRELESS_MODELS = {"STA", "Cellphone"}
 
 
 def port_index(model, name):
@@ -93,7 +113,25 @@ def port_index(model, name):
             return 22 + int(m.group(1)) - 1
         raise ValueError(f"S3700 没有接口 {name}")
     if model == "PC":
-        return 0
+        if n in ("GE0/0/0", "ETH0/0/1"):
+            return 0
+        raise ValueError(f"PC 没有接口 {name}")
+    if model == "AC6005":
+        m = re.fullmatch(r"GE0/0/(\d+)", n)
+        if m and 1 <= int(m.group(1)) <= 8:
+            return int(m.group(1)) - 1
+        raise ValueError(f"AC6005 没有接口 {name}")
+    if model == "AP6050":
+        m = re.fullmatch(r"GE0/0/(\d+)", n)
+        if m and 0 <= int(m.group(1)) <= 1:
+            return int(m.group(1))
+        raise ValueError(f"AP6050 没有接口 {name}")
+    if model == "Server":
+        if n == "ETH0/0/0":
+            return 0
+        raise ValueError(f"Server 没有接口 {name}")
+    if model in WIRELESS_MODELS:
+        raise ValueError(f"{model} 没有有线接口，请在 eNSP 中关联 SSID")
     raise ValueError(f"暂不支持的型号 {model}")
 
 
@@ -101,15 +139,39 @@ def dev_xml(d, com_port):
     model = d["model"]
     spec = MODELS[model]
     name = d["name"]
+    identity = uuid.uuid5(uuid.NAMESPACE_DNS, f"ensp-coach:{model}:{name}").hex[-6:]
+    mac = str(d.get("mac") or ("02-00-00-" + "-".join(
+        identity[i:i + 2] for i in range(0, 6, 2)))).upper().replace(":", "-")
+    system_mac = ""
     if model == "PC":
         h = sum(ord(c) for c in name * 7)
-        mac = "54-89-98-{:02X}-{:02X}-{:02X}".format(h % 256, (h // 7) % 256, (h // 13) % 256)
+        mac = d.get("mac") or "54-89-98-{:02X}-{:02X}-{:02X}".format(
+            h % 256, (h // 7) % 256, (h // 13) % 256)
+        system_mac = mac
         settings = (
             f" -simpc_ip {d.get('ip', '0.0.0.0')}  -simpc_mask {d.get('mask', '0.0.0.0')}"
             f"  -simpc_gateway {d.get('gateway', '0.0.0.0')}  -simpc_mac {d.get('mac', mac)}"
             "  -simpc_mc_dstip 0.0.0.0  -simpc_mc_dstmac 00-00-00-00-00-00"
             "  -simpc_dns1 0.0.0.0  -simpc_dns2 0.0.0.0  -simpc_ipv6 ::  -simpc_prefix 128"
             "  -simpc_gatewayv6 ::  -simpc_dhcp_state 0  -simpc_dhcpv6_state 0  -simpc_dns_auto_state 0 "
+        )
+    elif model == "AP6050":
+        system_mac = mac
+        serial = d.get("serial") or ("210235448310" + identity.upper().rjust(8, "0"))
+        settings = f" -apMac {mac} -apSN {serial}"
+    elif model in WIRELESS_MODELS:
+        system_mac = mac
+        settings = (
+            f" -simsta_ip {d.get('ip', '0.0.0.0')}  -simsta_mask {d.get('mask', '0.0.0.0')}"
+            f"  -simsta_gateway {d.get('gateway', '0.0.0.0')}  -simsta_mac {mac}  -simsta_check 0 "
+        )
+    elif model == "Server":
+        system_mac = mac
+        settings = (
+            f" -domain 0 -eth {mac} -ipaddr {d.get('ip', '0.0.0.0')}"
+            f" -ipmask {d.get('mask', '255.255.255.0')} -gateway {d.get('gateway', '0.0.0.0')}"
+            " -ipv6addr :: -ipv6gateway :: -prefixlen 128 -ipv4dns 0.0.0.0"
+            " -ipv6dns :: -dnslist NULL"
         )
     else:
         settings = ""
@@ -125,8 +187,9 @@ def dev_xml(d, com_port):
         body.append("      " + spec["extra"])
     inner = "\n".join(body)
     return (
-        f'    <dev id="{d["id"]}" name="{name}" model="{model}" settings="{sx.escape(settings, {chr(34): "&quot;"})}" '
-        f'system_mac="" com_port="{com_port}" bootmode="0" cx="{cx}" cy="{cy}" '
+        f'    <dev id={sx.quoteattr(d["id"])} name={sx.quoteattr(name)} model={sx.quoteattr(model)} '
+        f'settings={sx.quoteattr(settings)} system_mac={sx.quoteattr(system_mac)} '
+        f'com_port="{com_port}" bootmode="0" cx="{cx}" cy="{cy}" '
         f'edit_left="{cx + 27}" edit_top="{cy + 54}">\n{inner}\n    </dev>'
     )
 
@@ -179,7 +242,7 @@ def build_topo(lab, base_port=2000):
         x, y = tip.get("x", 100), tip.get("y", 60 + i * 20)
         txt.append(
             f'    <txttip left="{x}" top="{y}" right="{x + tip.get("w", 220)}" bottom="{y + 20}" '
-            f'content="{sx.escape(tip["text"])}" fontname="Consolas" fontstyle="0" editsize="100" '
+            f'content={sx.quoteattr(tip["text"])} fontname="Consolas" fontstyle="0" editsize="100" '
             f'txtcolor="-16777216" txtbkcolor="-1" charset="134" />'
         )
     txt_block = "\n".join(txt)
@@ -203,10 +266,18 @@ def build_topo(lab, base_port=2000):
     return xml, devices
 
 
-PROMPT = re.compile(r"[<\[][^<>\r\n\[\]]{1,60}[>\]]\s*$")
+# AR 的配置回显常把 [V200R003C00] 单独发成一包，随后才是配置正文。
+PROMPT = re.compile(
+    r"(?:^|[\r\n])(?:<[^<>\r\n]{1,64}>|\[(?!V\d+R\d+C\d+\w*\])[^<>\r\n\[\]]{1,100}\])\s*$",
+    re.I,
+)
 INTERACTIVE = re.compile(
     r"(?:\[[Yy]/[Nn]\]|\([Yy]/[Nn]\)|Password:\s*$|Username:\s*$|"
+    r"(?:file name|文件名)[^\r\n]*\[vrpcfg\.(?:zip|cfg)\]\s*:|"
     r"press any key to log on|continue\?\s*$)", re.I | re.M)
+# VRP clears the pager with two cursor-back moves around a row of spaces.
+# Remove the whole redraw before parsing the indentation of the next view.
+PAGER_ERASE = re.compile(r"(?m)^[ \t]*\x1b\[(\d{1,3})D +\x1b\[\1D")
 
 
 class VrpError(RuntimeError):
@@ -300,7 +371,7 @@ class Vrp:
             tail = self.buf.rstrip()
             if tail and (PROMPT.search(tail[-120:]) or INTERACTIVE.search(tail[-300:])):
                 text, self.buf = self.buf, ""
-                return text
+                return PAGER_ERASE.sub("", text)
         partial, self.buf = self.buf, ""
         raise VrpTimeout(f"console 在 {timeout:g} 秒内没有回到提示符"
                          + ("，已收到部分输出" if partial.strip() else ""))

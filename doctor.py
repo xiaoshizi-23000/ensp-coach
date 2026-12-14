@@ -1,11 +1,9 @@
-import json
 import os
 import socket
 import subprocess
 import sys
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-CONFIG = os.path.join(BASE, "config.json")
+import local_config
 
 ENSP_HINTS = [
     r"C:\Program Files\Huawei\eNSP",
@@ -30,30 +28,38 @@ def _run(cmd, timeout=8):
         return f"<{e}>"
 
 
-def _cfg():
-    try:
-        return json.load(open(CONFIG, encoding="utf-8"))
-    except Exception:
-        return {}
+def installation_path(value, executable):
+    """Accept a Windows 'Copy as path' value, a directory or the expected executable."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip().strip('"').strip()
+    if not value or "\0" in value:
+        return ""
+    path = os.path.normpath(os.path.expandvars(value))
+    if not os.path.isabs(path):
+        return ""
+    if os.path.basename(path).lower() != executable.lower():
+        path = os.path.join(path, executable)
+    if not os.path.isfile(path):
+        return ""
+    return os.path.dirname(path) if executable == "eNSP_Client.exe" else path
 
 
-def find_ensp():
-    p = _cfg().get("ensp_path")
-    if p and os.path.exists(os.path.join(p, "eNSP_Client.exe")):
-        return p
-    for p in ENSP_HINTS:
-        if os.path.exists(os.path.join(p, "eNSP_Client.exe")):
-            return p
+def find_ensp(cfg=None):
+    cfg = local_config.load() if cfg is None else cfg
+    for value in [cfg.get("ensp_path"), *ENSP_HINTS]:
+        path = installation_path(value, "eNSP_Client.exe")
+        if path:
+            return path
     return ""
 
 
-def find_vbox():
-    p = _cfg().get("vbox_path")
-    if p and os.path.exists(p):
-        return p
-    for p in VBOX_HINTS:
-        if os.path.exists(p):
-            return p
+def find_vbox(cfg=None):
+    cfg = local_config.load() if cfg is None else cfg
+    for value in [cfg.get("vbox_path"), *VBOX_HINTS]:
+        path = installation_path(value, "VBoxManage.exe")
+        if path:
+            return path
     return ""
 
 
@@ -74,19 +80,26 @@ def ports_busy(lo=2000, hi=2010):
 
 def check_all():
     items = []
+    try:
+        cfg = local_config.read()
+        items.append({"name": "配置文件", "ok": True, "value": local_config.PATH, "fix": ""})
+    except (OSError, ValueError) as exc:
+        cfg = {}
+        items.append({"name": "配置文件", "ok": False, "value": local_config.PATH,
+                      "fix": local_config.error_message(exc)})
 
-    ensp = find_ensp()
+    ensp = find_ensp(cfg)
     items.append({"name": "eNSP", "ok": bool(ensp), "value": ensp or "没找到",
-                  "fix": "先装华为 eNSP。装在别的盘就把路径写进 config.json 的 ensp_path"})
+                  "fix": "在陪练的「环境设置」粘贴 eNSP 安装目录，或在上方配置文件中填写 ensp_path。"})
 
-    vbox = find_vbox()
+    vbox = find_vbox(cfg)
     ver = _run([vbox, "--version"]) if vbox else ""
     if vbox and ver and not ver.startswith("5.2"):
         note = f"{ver}（eNSP 配套的是 5.2.x，6 以上 AR/USG 常起不来）"
     else:
         note = ver or ("没找到" if not vbox else "版本读不到")
     items.append({"name": "VirtualBox", "ok": bool(vbox) and ver.startswith("5.2"), "value": note,
-                  "fix": "装 VirtualBox 5.2.44，或把 VBoxManage.exe 路径写进 config.json 的 vbox_path"})
+                  "fix": "确认 VirtualBox 为 5.2.x，在「环境设置」粘贴 VBoxManage.exe 路径，或填写 vbox_path。"})
 
     if vbox and ver.startswith("5.2"):
         drv = _run(["sc.exe", "query", "VBoxDrv"])
@@ -115,12 +128,18 @@ def check_all():
 
     busy = ports_busy()
     items.append({"name": "console 端口", "ok": not busy, "value": f"被占用 {busy}" if busy else "2000-2010 空闲",
-                  "fix": "关掉上次没退干净的 eNSP 设备，或重启"})
+                  "fix": "已启动的实验会占用控制台端口。陪练新建拓扑时会自动避开这些端口。"})
 
     return items
 
 
 def main():
+    try:
+        if local_config.ensure():
+            print("首次运行，已创建配置文件", local_config.PATH)
+    except OSError as exc:
+        print(local_config.error_message(exc))
+        return 1
     items = check_all()
     print("=" * 56)
     print(" eNSP 实验环境自检")
@@ -131,7 +150,7 @@ def main():
             print(f"      -> {it['fix']}")
     ok = all(i["ok"] for i in items)
     print("-" * 56)
-    print("结论：" + ("环境可用，可以开始搭实验" if ok else "先处理上面标 !! 的项，否则设备起不来"))
+    print("环境可用，可以开始搭实验。" if ok else "请查看标有 !! 的项目。安装路径可以在陪练的「环境设置」中修改。")
     return 0 if ok else 1
 
 

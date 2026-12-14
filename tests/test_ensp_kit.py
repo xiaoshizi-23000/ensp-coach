@@ -47,6 +47,29 @@ class FakeSocket:
 
 
 class VrpReadTests(unittest.TestCase):
+    def test_paginated_config_preserves_indent_after_split_cursor_erase(self):
+        client = Vrp()
+        client.s = FakeSocket([b"#\r\n  ---- Mo", b"re ----\x1b[42D" + b" " * 42,
+                               b"\x1b[42Drip 1\r\n  ---- More ----", b"\x1b[42D" + b" " * 42,
+                               b"\x1b[42D version 2\r\n<SW3>"])
+        self.assertEqual(client.read(0.2), "#\r\nrip 1\r\n version 2\r\n<SW3>")
+        self.assertEqual(client.s.sent, [b" ", b" "])
+
+    def test_save_returns_at_switch_filename_prompt_even_with_a_log(self):
+        client = Vrp()
+        client.s = FakeSocket([b"y\r\nInfo: Please input the file name ( *.cfg, *.zip ) [vrp",
+                               b"cfg.zip]:\r\nSW1 %%01CFM/4/SAVE(l)[1]:The user chose Y"])
+        self.assertIn("[vrpcfg.zip]:", client.read(0.2))
+
+    def test_config_version_in_separate_packet_is_not_a_system_prompt(self):
+        client = Vrp()
+        client.s = FakeSocket([b"display current-configuration\r\n[V200R003C00]",
+                               b"\r\n#\r\ninterface GigabitEthernet0/0/1.100\r\n",
+                               b" dot1q termination vid 100\r\n#\r\nreturn\r\n<R2>"])
+        result = client.read(0.2)
+        self.assertIn("dot1q termination vid 100", result)
+        self.assertTrue(result.endswith("<R2>"))
+
     def test_read_completes_on_prompt(self):
         client = Vrp()
         client.s = FakeSocket([b"show something\r\n<R1>"])

@@ -1,17 +1,19 @@
-import json
 import os
 import shutil
 import subprocess
 import sys
+
+import local_config
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(BASE, "dist")
 NAME = "网络实验陪练"
 OUT = os.path.join(DIST, NAME)
 
-COPY_APP = ["app.py", "ai.py", "ailab.py", "ensp_kit.py", "doctor.py", "mcp_server.py",
+COPY_APP = ["app.py", "ai.py", "ailab.py", "ensp_kit.py", "doctor.py", "local_config.py", "mcp_server.py",
             "vrp_security.py", "vrp_config.py", "learning.py", "studio.py", "terminal_ws.py",
-            "gen_kb.py", "labs", "kb", "quiz", "web"]
+            "gen_kb.py", "labs", "kb", "quiz", "web", "docs",
+            "scripts/export_campus_lab.py", "scripts/verify_campus_lab.py"]
 SKIP_LIB = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3",
             "distutils", "pydoc_data", "site-packages", "turtledemo"}
 
@@ -42,10 +44,11 @@ exit
 
 README = """网络实验陪练 · 绿色版
 
-1. 双击「启动.bat」，浏览器会自动打开界面。
-2. 第一次用先双击「环境自检.bat」，四项全绿才说明能搭实验。
-3. 生成实验要用 DeepSeek，在界面上点右上角「实验助教」，把 API Key 粘进去。
-4. 关掉：双击「停止.bat」，或者任务管理器结束 pythonw。
+1. 完整解压后双击「启动.bat」，浏览器会自动打开界面。
+2. 程序自动查找 eNSP 和 VirtualBox。若未找到，点击左上角「环境设置」，粘贴安装路径并保存。
+3. 配置文件在 app\\config.json。首次启动或环境自检发现文件缺失时会自动创建，可在「环境设置」打开所在文件夹。
+4. 双击「环境自检.bat」可以查看安装路径、版本和驱动状态。使用云端助教时，在「实验助教」中选择服务商并填写对应 API Key。
+5. 双击「停止.bat」关闭服务。
 
 需要自己装的东西：华为 eNSP（含 VirtualBox 5.2.x）。本程序不附带任何华为软件和镜像。
 
@@ -99,13 +102,10 @@ def main():
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.topo",
                                                           "*.state.json", "*.progress.json"))
         elif os.path.exists(s):
+            os.makedirs(os.path.dirname(d), exist_ok=True)
             shutil.copy2(s, d)
 
-    cfg = {"api_key": "", "model": "deepseek-flash", "base_url": "https://api.deepseek.com",
-           "temperature": 0.4, "ensp_path": "", "vbox_path": "",
-           "privacy": "secrets", "cloud_enabled": True}
-    json.dump(cfg, open(os.path.join(app_dir, "config.json"), "w", encoding="utf-8"),
-              ensure_ascii=False, indent=2)
+    local_config.ensure(os.path.join(app_dir, "config.json"))
     os.makedirs(os.path.join(app_dir, "workspace", "hist"), exist_ok=True)
 
     manual = os.path.join(BASE, "使用手册.md")

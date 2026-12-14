@@ -47,7 +47,10 @@ def t_status(_):
             cur = {"lab": l["id"], **{k: s[k] for k in ("built", "up", "total", "topo")},
                    "devices": s["devices"]}
     out["current"] = cur
-    out["deepseek"] = app.ai.ready()
+    status = app.ai.status()
+    out["ai"] = status["configured"]
+    out["deepseek"] = status["provider"] == "deepseek" and status["configured"]
+    out["ai_provider"] = status["providerLabel"]
     return ok(out)
 
 
@@ -148,7 +151,7 @@ def t_grade(args):
 
 
 @tool("ensp_generate_lab",
-      "用一句话描述要练的网络场景，让 DeepSeek 生成一个新实验包（拓扑 + 分步 + 检查点）。会做结构校验，不过自动重试三次。",
+      "用一句话描述要练的网络场景，让当前配置的 AI 服务商生成一个新实验包（拓扑 + 分步 + 检查点）。会做结构校验，不过自动重试三次。",
       {"brief": {"type": "string", "description": "例如：两台交换机做链路聚合，验证带宽叠加"}}, ["brief"])
 def t_gen(args):
     r = ailab.generate(args["brief"])
@@ -165,7 +168,8 @@ def t_gen(args):
       {"lab_id": {"type": "string"}}, ["lab_id"])
 def t_auto(args):
     job = app.start_autoplay(args["lab_id"])
-    return ok({"started": True, "hint": "用 ensp_autoplay_status 看进度", **job})
+    started = job.get("state") not in ("failed", "idle")
+    return ok({"started": started, "hint": "用 ensp_autoplay_status 看进度", **job})
 
 
 @tool("ensp_autoplay_status", "查试跑进度：阶段、日志、每步结果。",

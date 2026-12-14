@@ -2,12 +2,12 @@
 
 AI 驱动的华为 eNSP 实验陪练。不替你敲命令，做三件事：把实验环境搭好、把大实验拆成能一步步啃的小步骤、在你卡住的时候读你设备的真实配置告诉你差在哪。
 
-面向华为认证备考和在岗网络工程师，程序和实验数据在本机运行（AI 问答按设置调用 DeepSeek），附零依赖绿色包。
+面向华为认证备考和在岗网络工程师，程序和实验数据在本机运行（AI 服务商可选 DeepSeek、OpenAI、通义千问、智谱 GLM 或自定义 OpenAI 兼容接口），附零依赖绿色包。
 
 ## 功能
 
 - 一键搭建：生成 .topo 并自动调起 eNSP，设备状态实时监测
-- 分步实验：8-10 步小步走，每步做完立刻回读设备配置判分，检查失败自动给出命令级差异（缺哪条、多哪条）
+- 分步实验覆盖 22 个内置场景，每步可回读设备配置。检查失败时自动列出遗漏和多配的命令。
 - 三级提示：方向 → 思路 → 完整命令，看提示和答案会计入评分
 - Studio 操作层：浏览器拓扑编辑器、自动分配接口、自定义实验和实验管理；支持同设备对多条并行链路
 - Web 终端：通过本地 WebSocket 连接 console，支持 system-view 等持久会话，不把设备端口暴露给浏览器；服务重启后令牌自动刷新
@@ -29,27 +29,27 @@ AI 驱动的华为 eNSP 实验陪练。不替你敲命令，做三件事：把�
 
 ## 快速开始
 
-环境要求：Windows 10/11（64 位）、华为 eNSP（含配套 VirtualBox 5.2.x）、DeepSeek API Key。
+环境要求：Windows 10/11（64 位）、华为 eNSP（含配套 VirtualBox 5.2.x）。云端聊天、AI 诊断和实验生成需要任一已支持服务商的 API Key；不配置 Key 时，检查、标准配置、原理库等本地功能仍可使用。
 
 ```bat
-git clone git@github.com:xiaoshizi-23000/ensp-coach.git
+git clone https://github.com/xiaoshizi-23000/ensp-coach.git
 cd ensp-coach
 python app.py
 ```
 
-首次运行会做环境自检（eNSP / VirtualBox 版本 / Hyper-V / console 端口），然后在浏览器打开 http://127.0.0.1:7317 ，在界面右上角填入 API Key（或直接改 `config.json`）。
+启动时会自动补建缺失的 `config.json`，保留已有配置，并打开 http://127.0.0.1:7317。找不到 eNSP 或 VirtualBox 时，页面会弹出「环境设置」。粘贴安装目录或程序的完整路径，点击「保存路径」即可。想查看配置文件，可在这里点击「打开所在文件夹」。源码版也可以双击 `start.bat` 先做环境自检。
+
+点击「实验助教」可以选择服务商、修改预设模型并填写对应的 API Key。自定义接口需兼容 OpenAI Chat Completions，支持填写基础地址或完整的 `/chat/completions` 地址。关闭「使用云端 AI」后可以使用本地配置比对和原理库检索。
 
 完整说明见 [使用手册](使用手册.md)（运行时在 /help 也能看）。
 
-视频教程：（录制中，传好后把链接贴在这里）
-
-也可以不装 Python：`build.py` 打出约 30 MB 的绿色包，双击「启动.bat」即可运行。
+绿色版自带 Python 运行时。运行 `python build.py` 可生成 `dist/网络实验陪练/`，本次构建解压后约 36 MB。双击其中的「启动.bat」即可运行，双击「环境自检.bat」可查看详细检查结果。
 
 ## 目录结构
 
 ```
 app.py           Web 服务与全部接口
-ai.py            DeepSeek 客户端、脱敏、流式输出和用量日志
+ai.py            多服务商 OpenAI 兼容客户端、脱敏、流式输出和用量日志
 ailab.py         AI 生成实验（生成 + 结构校验 + 修复重试）
 ensp_kit.py      拓扑生成、设备命令行、接口映射
 studio.py        拓扑校验、沙箱打包、快照存储和重放配置清洗
@@ -58,6 +58,7 @@ vrp_config.py    VRP 视图栈解析与配置差异
 vrp_security.py  命令白名单、破坏性命令拦截和资源路径边界
 learning.py      自适应复习计划
 doctor.py        环境自检
+local_config.py  首次配置、AI 服务商预设与自定义接口设置
 mcp_server.py    MCP 服务
 tests/           解析、安全、HTTP、沙箱、快照和复习算法测试
 gen_labs.py      批量出题（实验）
@@ -75,5 +76,6 @@ web/             前端页面
 ## 说明
 
 - eNSP 与相关镜像归华为所有，本工具不打包、不分发 eNSP 本体，仅供个人学习使用
-- 防火墙 USG、无线 AC/AP 在 eNSP 的模拟范围内起不来，相关知识点只能查不能练
-- API Key 存在本地 config.json，不会上传
+- 拓扑支持 AR1220/AR2220、S5700/S3700、PC、Server、AC6005、AP6050、STA 和 Cellphone；无线终端需在 eNSP 中关联 SSID 并获取地址
+- [园区网综合实验](docs/campus-comprehensive.md) 包含 18 台设备、12 个步骤和 75 项检查，覆盖 VLAN/RSTP、RIPv2、WLAN 和 Easy-IP。运行陪练后可[直接打开实验](http://127.0.0.1:7317/?lab=campus-comprehensive)
+- API Key 按服务商和自定义接口地址分别保存在本机 `config.json`。调用云端时，当前 Key 用于向所选接口认证。分享程序请使用未填入个人设置的绿色包。

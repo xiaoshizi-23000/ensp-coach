@@ -17,8 +17,9 @@
       </svg>
       <div>
         <b>网络实验陪练</b>
-        <span>eNSP · DeepSeek</span>
+        <span>eNSP · 多平台 AI</span>
       </div>
+      <button id="btnEnvironment" class="mini" aria-haspopup="dialog" title="设置 eNSP 和 VirtualBox 路径">环境设置</button>
     </div>
 
     <div class="sec sec-toggle" id="secLabs">
@@ -50,6 +51,7 @@
       </div>
       <div class="top-actions">
         <button id="btnBuild" class="btn primary">一键搭建</button>
+        <button id="aiCompact" class="btn ghost" aria-haspopup="dialog">实验助教设置</button>
         <button id="btnGrade" class="btn">交卷</button>
         <button id="btnKB" class="btn ghost" title="查底层原理（Ctrl+K）">原理</button>
         <button id="btnCourse" class="btn ghost" title="按考纲排好的十站路线">路线</button>
@@ -108,13 +110,14 @@
   </main>
 
   <aside class="ai">
-    <div class="ai-head" id="aiHead" title="设置 Key、隐私和云端 AI 开关">
+    <button class="ai-head" id="aiHead" title="设置服务商、Key、隐私和云端 AI 开关" aria-haspopup="dialog">
       <span class="dot" id="aiDot"></span>
-      <div>
+      <span class="ai-info">
         <b>实验助教</b>
-        <span id="aiState">DeepSeek</span>
-      </div>
-    </div>
+        <span id="aiState">云端 AI</span>
+      </span>
+      <span class="ai-edit">设置</span>
+    </button>
     <div id="privacyLine" class="privacy-line">标准脱敏 · 点上方可调整发送范围</div>
     <div id="chat" class="chat">
       <div class="msg bot">卡住了就直接问。我会看着你当前的步骤和刚才的命令回显回答，不会一上来就把整段配置倒给你。</div>
@@ -132,19 +135,55 @@
 </div>
 <div id="toast" class="toast"></div>
 
-<div id="aiModal" class="modal hidden">
-  <div class="modal-box narrow">
+<dialog id="environmentModal" class="modal-box environment-box" aria-labelledby="environmentTitle">
+  <div class="modal-head">
+    <div>
+      <h3 id="environmentTitle">环境设置</h3>
+      <p>留空时自动查找。也可以从文件资源管理器复制安装目录或程序路径。</p>
+    </div>
+    <button class="x" id="envClose" aria-label="关闭环境设置">×</button>
+  </div>
+  <form id="environmentForm">
+    <div class="ai-settings">
+      <label for="enspPath">eNSP 安装目录 <span id="enspStatus" class="path-status"></span></label>
+      <input id="enspPath" autocomplete="off" spellcheck="false" placeholder="包含 eNSP_Client.exe 的文件夹">
+      <label for="vboxPath">VirtualBox 管理程序 <span id="vboxStatus" class="path-status"></span></label>
+      <input id="vboxPath" autocomplete="off" spellcheck="false" placeholder="VBoxManage.exe 的完整路径">
+    </div>
+    <div class="config-location">
+      <div><b>本机配置文件</b><code id="configPath"></code></div>
+      <button id="envFolder" class="mini" type="button">打开所在文件夹</button>
+    </div>
+    <div id="envError" class="studio-error hidden" role="alert"></div>
+    <div class="modal-actions">
+      <button id="envCancel" type="button" class="btn ghost">取消</button>
+      <button id="envSave" type="submit" class="btn primary">保存路径</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="aiModal" class="modal-box ai-box" aria-labelledby="aiTitle">
+  <form id="aiForm">
     <div class="modal-head">
       <div>
-        <h3>实验助教设置</h3>
-        <p>Key 只存本机；设备配置发往云端前会按这里的级别脱敏</p>
+        <h3 id="aiTitle">实验助教设置</h3>
+        <p>选择服务商，粘贴对应的 API Key。预设模型可以直接使用或修改。</p>
       </div>
-      <button id="aiClose" class="x">×</button>
+      <button id="aiClose" class="x" type="button" aria-label="关闭助教设置">×</button>
     </div>
     <div class="ai-settings">
-      <label for="aiKey">DeepSeek API Key</label>
+      <label for="aiProvider">AI 服务商</label>
+      <select id="aiProvider" autocomplete="off"></select>
+      <label for="aiModel">模型</label>
+      <input id="aiModel" autocomplete="off" spellcheck="false" placeholder="模型名称">
+      <div id="aiCustomFields" class="custom-ai-fields hidden">
+        <label for="aiBaseUrl">OpenAI 兼容接口地址</label>
+        <input id="aiBaseUrl" autocomplete="url" spellcheck="false"
+               placeholder="https://example.com/v1 或完整 /chat/completions 地址">
+      </div>
+      <label for="aiKey" class="key-label"><span>API Key</span><span id="aiKeyHint" class="path-status"></span></label>
       <input id="aiKey" type="password" autocomplete="off" spellcheck="false"
-             placeholder="已配置时留空即可保持原 Key">
+             placeholder="填写所选服务商的 API Key">
       <label for="aiPrivacy">发送隐私级别</label>
       <select id="aiPrivacy">
         <option value="secrets">标准：隐藏密码、密钥和 SNMP 团体名</option>
@@ -153,16 +192,17 @@
       </select>
       <label class="ai-check">
         <input id="aiCloud" type="checkbox">
-        <span>允许把当前问题和配置发送到 DeepSeek</span>
+        <span>使用云端 AI，将问题和相关配置发送到所选服务商</span>
       </label>
       <p class="ai-note" id="aiNote"></p>
     </div>
+    <div id="aiError" class="studio-error hidden" role="alert"></div>
     <div class="modal-actions">
-      <button id="aiCancel" class="btn ghost">取消</button>
-      <button id="aiSave" class="btn primary">保存设置</button>
+      <button id="aiCancel" type="button" class="btn ghost">取消</button>
+      <button id="aiSave" type="submit" class="btn primary">保存设置</button>
     </div>
-  </div>
-</div>
+  </form>
+</dialog>
 
 <div id="genModal" class="modal hidden">
   <div class="modal-box">

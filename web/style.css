@@ -45,6 +45,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 .brand{display:flex;gap:10px;align-items:center;padding-bottom:16px;border-bottom:1px solid var(--line)}
 .brand b{display:block;font-size:14px;font-weight:600;letter-spacing:.2px}
 .brand span{display:block;font-size:11px;color:var(--faint);letter-spacing:.4px}
+#btnEnvironment{margin-left:auto;padding:4px 8px;letter-spacing:0}
+#btnEnvironment.needs-path{background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn-fg)}
 
 .sec{font-size:11px;color:var(--faint);letter-spacing:1.2px;margin:18px 0 8px}
 .sec-toggle{display:flex;justify-content:space-between;align-items:center;cursor:pointer;
@@ -195,9 +197,14 @@ button{font:inherit;color:inherit;cursor:pointer}
 .ans-head .mini{padding:2px 9px;font-size:11px}
 
 .ai{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
-.ai-head{display:flex;gap:10px;align-items:center;padding:16px 18px;border-bottom:1px solid var(--line);cursor:pointer}
+.ai-head{display:flex;gap:10px;align-items:center;padding:16px 18px;border:0;background:transparent;
+  text-align:left;border-bottom:1px solid var(--line);cursor:pointer}
+.ai-head:hover{background:var(--panel2)}
+.ai-head .ai-edit{color:var(--accent);font-size:12px}
+#aiCompact{display:none}
 .ai-head b{display:block;font-size:13px;font-weight:600}
-.ai-head span{font-size:11px;color:var(--faint)}
+.ai-info{min-width:0;flex:1}
+#aiState{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dim)}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--faint);margin-top:2px}
 .dot.on{background:var(--ok);box-shadow:0 0 6px var(--ok)}
 .dot.off{background:var(--warn)}
@@ -324,6 +331,28 @@ button{font:inherit;color:inherit;cursor:pointer}
   color:var(--text);padding:8px 10px;font:inherit;font-size:12.5px;outline:none
 }
 .ai-settings>input:focus,.ai-settings>select:focus{border-color:var(--accent-bd)}
+.custom-ai-fields{display:flex;flex-direction:column;gap:7px}
+.custom-ai-fields>label{font-size:11.5px;color:var(--dim);margin-top:3px}
+.custom-ai-fields>input{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+  color:var(--text);padding:8px 10px;font:inherit;font-size:12.5px;outline:none}
+.custom-ai-fields>input:focus{border-color:var(--accent-bd)}
+.ai-settings .key-label{display:flex;gap:10px;justify-content:space-between}
+.ai-settings #aiKeyHint{font-size:11px}
+.ai-settings #aiKey{font-family:ui-monospace,Consolas,monospace}
+.environment-box,.ai-box{color:var(--text);width:min(520px,94vw);margin:auto;max-height:94vh}
+.environment-box::backdrop,.ai-box::backdrop{background:rgba(8,12,18,.48)}
+.ai-box .ai-settings>label,.ai-box .custom-ai-fields>label{font-size:12.5px;color:var(--text)}
+.ai-box .ai-note{color:var(--dim)}
+.environment-box .ai-settings>label{display:flex;justify-content:space-between;color:var(--text);font-size:12.5px}
+.environment-box input::placeholder{color:var(--dim)}
+.path-status{font-size:11.5px;color:var(--dim)}
+.path-status.found{color:var(--ok)}
+.path-status.missing{color:var(--warn)}
+.config-location{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;
+  margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:12px}
+.config-location>div{flex:1 1 240px;min-width:0}
+.config-location code{display:block;overflow-wrap:anywhere;user-select:all;color:var(--dim);margin-top:3px;
+  font:12px/1.6 ui-monospace,Consolas,monospace}
 .ai-settings .ai-check{display:flex;align-items:flex-start;gap:8px;margin-top:7px;color:var(--text);
   font-size:12.3px;line-height:1.6;cursor:pointer}
 .ai-settings .ai-check input{margin-top:3px;accent-color:var(--accent)}
@@ -441,6 +470,9 @@ button{font:inherit;color:inherit;cursor:pointer}
   color:var(--dim);white-space:pre-wrap;flex:0 0 auto}
 @media(max-width:1280px){
   .app{grid-template-columns:230px minmax(0,1fr) 300px}
+  .side>.brand{gap:6px}
+  .side>.brand>svg{width:18px}
+  #btnEnvironment{padding:3px 6px;font-size:11px}
   .main{padding:18px 18px 32px}
   .top-actions{flex-wrap:wrap;justify-content:flex-end;max-width:440px}
 }
@@ -453,6 +485,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 @media(max-width:1000px){
   .app{grid-template-columns:210px minmax(0,1fr)}
   .ai{display:none}
+  #aiCompact{display:inline-flex}
   .top{flex-direction:column}
   .top-actions{max-width:none;justify-content:flex-start}
 }

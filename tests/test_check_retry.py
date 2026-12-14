@@ -22,6 +22,34 @@ class CheckRetryPolicyTests(unittest.TestCase):
         self.assertEqual(app.check_retry_policy(
             {"cmd": "display version", "attempts": 99, "retry_wait": 99}), (6, 15.0))
 
+    def test_non_finite_retry_wait_falls_back(self):
+        self.assertEqual(app.check_retry_policy(
+            {"cmd": "display version", "retry_wait": float("nan")}), (1, 3.0))
+
+    def test_numeric_expectation_does_not_match_a_larger_number(self):
+        self.assertFalse(app._expected_in_output("100.00% packet loss", "0.00% packet loss"))
+        self.assertTrue(app._expected_in_output("0.00% packet loss", "0.00% packet loss"))
+
+    def test_command_echo_is_not_a_result(self):
+        cmd = "display stp brief | include ROOT"
+        check = {"expect_any": ["ROOT", "Root"]}
+        self.assertFalse(app._check_expectations(cmd, f"<SW1>{cmd}\r\n<SW1>", check)[0])
+        self.assertTrue(app._check_expectations(cmd, f"{cmd}\r\nGE0/0/2 ROOT\r\n<SW1>", check)[0])
+
+    def test_table_spacing_does_not_join_adjacent_rows(self):
+        self.assertTrue(app._expected_in_output("RIP version   : 2", "RIP version : 2"))
+        self.assertFalse(app._expected_in_output("AP1  0\r\n 1", "AP1 0 1"))
+
+    def test_nat_source_and_translation_must_be_in_the_same_session(self):
+        cmd = "display nat session all"
+        check = {"expect": ["SrcAddr Vpn : 192.168.40.1", "DestAddr Vpn : 2.2.2.6", "New SrcAddr : 1.1.1.1"]}
+        output = ("Protocol   : ICMP(1)\r\n  SrcAddr   Vpn : 192.168.40.1\r\n"
+                  "  DestAddr  Vpn : 3.3.3.5\r\n  New SrcAddr : 1.1.1.1\r\n"
+                  "  Protocol : ICMP(1)\r\n  SrcAddr   Vpn : 192.168.30.1\r\n"
+                  "  DestAddr  Vpn : 2.2.2.6\r\n  New SrcAddr : 1.1.1.1\r\n<AR1>")
+        self.assertFalse(app._check_expectations(cmd, output, check)[0])
+        self.assertTrue(app._check_expectations(cmd, output.replace("3.3.3.5", "2.2.2.6"), check)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

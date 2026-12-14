@@ -1,0 +1,311 @@
+{
+  "id": "campus-comprehensive",
+  "title": "园区网综合实验：交换、路由与无线",
+  "subtitle": "按题图搭建 18 台设备，完成 VLAN、RSTP、RIPv2、WLAN 与 Easy-IP",
+  "level": "综合",
+  "minutes": 120,
+  "source": "builtin",
+  "verified": {"ok": true, "at": 1797224476, "checks": 75, "endpoint_paths": 17},
+  "tags": ["VLAN", "RSTP", "RIPv2", "WLAN", "DHCP", "NAT"],
+  "intro": "复现题图的完整有线与无线拓扑。SW3 为 RSTP 根桥及 VLAN10/20 网关，R2 用单臂路由承载 VLAN100/200；AC1 为 AP 和无线用户提供 VLAN40 的 DHCP，发布隧道转发的 mywifi，AR1 用 Easy-IP 访问模拟外网。题干的 AR1 预留地址 192.168.1.254 与拓扑不一致，本实验按拓扑使用 192.168.40.254/24，AC 网关为 192.168.40.1。先在 eNSP 启动所有设备，再按步骤配置；STA1、Cellphone1 需在 eNSP 中手动关联 mywifi 并获取 DHCP 地址。完整接线、地址表及验收说明见 docs/campus-comprehensive.md。",
+  "devices": [
+    {"name": "R1", "model": "AR2220", "x": 300, "y": 130},
+    {"name": "AR1", "model": "AR2220", "x": 612, "y": 130},
+    {"name": "R2", "model": "AR2220", "x": 980, "y": 130},
+    {"name": "SW1", "model": "S5700", "x": 108, "y": 350},
+    {"name": "SW2", "model": "S5700", "x": 328, "y": 350},
+    {"name": "SW3", "model": "S5700", "x": 218, "y": 238},
+    {"name": "SW4", "model": "S5700", "x": 612, "y": 254},
+    {"name": "SW5", "model": "S5700", "x": 980, "y": 254},
+    {"name": "AC1", "model": "AC6005", "x": 498, "y": 384},
+    {"name": "AP1", "model": "AP6050", "x": 690, "y": 384, "mac": "00-E0-FC-40-00-01", "serial": "21023544831000400001"},
+    {"name": "PC1", "model": "PC", "x": 36, "y": 489, "ip": "192.168.10.10", "mask": "255.255.255.0", "gateway": "192.168.10.1"},
+    {"name": "PC2", "model": "PC", "x": 182, "y": 489, "ip": "192.168.20.10", "mask": "255.255.255.0", "gateway": "192.168.20.1"},
+    {"name": "PC3", "model": "PC", "x": 342, "y": 489, "ip": "192.168.10.20", "mask": "255.255.255.0", "gateway": "192.168.10.1"},
+    {"name": "PC4", "model": "PC", "x": 300, "y": 24, "ip": "192.168.30.10", "mask": "255.255.255.0", "gateway": "192.168.30.1"},
+    {"name": "PC5", "model": "PC", "x": 1080, "y": 384, "ip": "3.3.3.5", "mask": "255.255.255.0", "gateway": "3.3.3.1"},
+    {"name": "Server1", "model": "Server", "x": 894, "y": 384, "ip": "2.2.2.6", "mask": "255.255.255.0", "gateway": "2.2.2.1"},
+    {"name": "STA1", "model": "STA", "x": 598, "y": 520, "mac": "54-89-98-40-00-11"},
+    {"name": "Cellphone1", "model": "Cellphone", "x": 782, "y": 520, "mac": "54-89-98-40-00-12"}
+  ],
+  "links": [
+    {"a": "PC4", "aPort": "Ethernet0/0/1", "b": "R1", "bPort": "GE0/0/2"},
+    {"a": "R1", "aPort": "GE0/0/1", "b": "AR1", "bPort": "GE0/0/1"},
+    {"a": "R1", "aPort": "GE0/0/0", "b": "SW3", "bPort": "GE0/0/2"},
+    {"a": "AR1", "aPort": "GE0/0/0", "b": "R2", "bPort": "GE0/0/0"},
+    {"a": "AR1", "aPort": "GE0/0/2", "b": "SW4", "bPort": "GE0/0/3"},
+    {"a": "SW3", "aPort": "GE0/0/3", "b": "SW1", "bPort": "GE0/0/2"},
+    {"a": "SW3", "aPort": "GE0/0/1", "b": "SW2", "bPort": "GE0/0/2"},
+    {"a": "SW1", "aPort": "GE0/0/1", "b": "SW2", "bPort": "GE0/0/1"},
+    {"a": "SW1", "aPort": "GE0/0/4", "b": "PC1", "bPort": "Ethernet0/0/1"},
+    {"a": "SW1", "aPort": "GE0/0/9", "b": "PC2", "bPort": "Ethernet0/0/1"},
+    {"a": "SW2", "aPort": "GE0/0/4", "b": "PC3", "bPort": "Ethernet0/0/1"},
+    {"a": "SW4", "aPort": "GE0/0/2", "b": "AP1", "bPort": "GE0/0/0"},
+    {"a": "SW4", "aPort": "GE0/0/1", "b": "AC1", "bPort": "GE0/0/1"},
+    {"a": "R2", "aPort": "GE0/0/1", "b": "SW5", "bPort": "GE0/0/24"},
+    {"a": "SW5", "aPort": "GE0/0/1", "b": "Server1", "bPort": "Ethernet0/0/0"},
+    {"a": "SW5", "aPort": "GE0/0/3", "b": "PC5", "bPort": "Ethernet0/0/1"}
+  ],
+  "txttips": [
+    {"x": 26, "y": 33, "w": 240, "text": "CAMPUS  /  RSTP + RIPv2"},
+    {"x": 368, "y": 42, "w": 185, "text": "192.168.30.10/24"},
+    {"x": 56, "y": 168, "w": 190, "text": "VLAN101  172.16.1.0/30"},
+    {"x": 397, "y": 121, "w": 194, "text": "172.16.1.4/30  .5 - .6"},
+    {"x": 732, "y": 121, "w": 210, "text": "Easy-IP  1.1.1.1 - .2/30"},
+    {"x": 65, "y": 251, "w": 140, "text": "RSTP root  /  0"},
+    {"x": 38, "y": 566, "w": 76, "text": "VLAN10"},
+    {"x": 184, "y": 566, "w": 76, "text": "VLAN20"},
+    {"x": 344, "y": 566, "w": 76, "text": "VLAN10"},
+    {"x": 10, "y": 588, "w": 120, "text": "192.168.10.10"},
+    {"x": 156, "y": 588, "w": 120, "text": "192.168.20.10"},
+    {"x": 316, "y": 588, "w": 120, "text": "192.168.10.20"},
+    {"x": 420, "y": 227, "w": 184, "text": "VLAN40  192.168.40.0/24"},
+    {"x": 420, "y": 250, "w": 184, "text": "AC .1  /  AR1 .254"},
+    {"x": 420, "y": 273, "w": 184, "text": "DHCP  5 days"},
+    {"x": 590, "y": 604, "w": 270, "text": "mywifi  /  tunnel  /  2.4G + 5G"},
+    {"x": 889, "y": 460, "w": 100, "text": "VLAN100"},
+    {"x": 1075, "y": 460, "w": 100, "text": "VLAN200"},
+    {"x": 889, "y": 482, "w": 100, "text": "2.2.2.6"},
+    {"x": 1075, "y": 482, "w": 100, "text": "3.3.3.5"}
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "title": "确认设备身份与终端地址",
+      "brief": "在 eNSP 启动全部设备，将三台路由器、五台交换机和 AC 命名为拓扑中的名称。PC1=192.168.10.10、PC2=192.168.20.10、PC3=192.168.10.20、PC4=192.168.30.10、PC5=3.3.3.5、Server1=2.2.2.6，均使用 /24，网关为对应网段 .1；这些有线终端地址已写入拓扑。AP 使用固定 MAC 00e0-fc40-0001，由 AC 管理。",
+      "why": "先核对身份和网关，后面的接口、检查命令才有明确的设备对应关系。AP 保留原生 console，但实验配置通过 AC 下发。",
+      "hints": ["网络设备进入 system-view 后用 sysname 命名，终端地址在 eNSP 的基础配置窗口核对。", "R1：system-view → sysname R1 → return。其余设备替换为对应名称。"],
+      "apply": {
+        "R1": ["system-view", "sysname R1", "return"],
+        "AR1": ["system-view", "sysname AR1", "return"],
+        "R2": ["system-view", "sysname R2", "return"],
+        "SW1": ["system-view", "sysname SW1", "return"],
+        "SW2": ["system-view", "sysname SW2", "return"],
+        "SW3": ["system-view", "sysname SW3", "return"],
+        "SW4": ["system-view", "sysname SW4", "return"],
+        "SW5": ["system-view", "sysname SW5", "return"],
+        "AC1": ["system-view", "sysname AC1", "return"]
+      },
+      "check": [
+        {"dev": "R1", "cmd": "display current-configuration | include sysname", "expect": "sysname R1"},
+        {"dev": "AR1", "cmd": "display current-configuration | include sysname", "expect": "sysname AR1"},
+        {"dev": "R2", "cmd": "display current-configuration | include sysname", "expect": "sysname R2"},
+        {"dev": "SW1", "cmd": "display current-configuration | include sysname", "expect": "sysname SW1"},
+        {"dev": "SW2", "cmd": "display current-configuration | include sysname", "expect": "sysname SW2"},
+        {"dev": "SW3", "cmd": "display current-configuration | include sysname", "expect": "sysname SW3"},
+        {"dev": "SW4", "cmd": "display current-configuration | include sysname", "expect": "sysname SW4"},
+        {"dev": "SW5", "cmd": "display current-configuration | include sysname", "expect": "sysname SW5"},
+        {"dev": "AC1", "cmd": "display current-configuration | include sysname", "expect": "sysname AC1"}
+      ]
+    },
+    {
+      "id": "s2",
+      "title": "配置园区 VLAN 和三角互联",
+      "brief": "SW1 的 GE0/0/3–8 属于 VLAN10，GE0/0/9–12 属于 VLAN20；SW2 的 GE0/0/3–8 属于 VLAN10。SW1、SW2 的 GE0/0/1–2 和 SW3 的 GE0/0/1、3 配 Trunk 放行 VLAN10/20。SW3 的 GE0/0/2 接 R1，划为 VLAN101。",
+      "why": "三角形互联必须传递相同的 VLAN。三层上联使用独立 VLAN101，避免把路由器互联地址混入用户 VLAN。",
+      "hints": ["先 vlan batch 10 20，再配置 Access 和 Trunk。互联口不能开启边缘端口。", "Access：port link-type access；port default vlan 10。Trunk：port link-type trunk；port trunk allow-pass vlan 10 20。SW3 上联用 VLAN101。"],
+      "apply": {
+        "SW1": ["system-view", "vlan batch 10 20", "interface GigabitEthernet0/0/1", "port link-type trunk", "port trunk allow-pass vlan 10 20", "quit", "interface GigabitEthernet0/0/2", "port link-type trunk", "port trunk allow-pass vlan 10 20", "quit", "interface GigabitEthernet0/0/3", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/4", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/5", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/6", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/7", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/8", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/9", "port link-type access", "port default vlan 20", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/10", "port link-type access", "port default vlan 20", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/11", "port link-type access", "port default vlan 20", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/12", "port link-type access", "port default vlan 20", "stp edged-port enable", "quit", "return"],
+        "SW2": ["system-view", "vlan batch 10 20", "interface GigabitEthernet0/0/1", "port link-type trunk", "port trunk allow-pass vlan 10 20", "quit", "interface GigabitEthernet0/0/2", "port link-type trunk", "port trunk allow-pass vlan 10 20", "quit", "interface GigabitEthernet0/0/3", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/4", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/5", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/6", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/7", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/8", "port link-type access", "port default vlan 10", "stp edged-port enable", "quit", "return"],
+        "SW3": ["system-view", "vlan batch 10 20 101", "interface GigabitEthernet0/0/1", "port link-type trunk", "port trunk allow-pass vlan 10 20", "quit", "interface GigabitEthernet0/0/3", "port link-type trunk", "port trunk allow-pass vlan 10 20", "quit", "interface GigabitEthernet0/0/2", "port link-type access", "port default vlan 101", "quit", "return"]
+      },
+      "check": [
+        {"dev": "SW1", "cmd": "display current-configuration interface GigabitEthernet0/0/4", "expect": ["port link-type access", "port default vlan 10"]},
+        {"dev": "SW1", "cmd": "display current-configuration interface GigabitEthernet0/0/9", "expect": "port default vlan 20"},
+        {"dev": "SW1", "cmd": "display current-configuration interface GigabitEthernet0/0/2", "expect": ["port link-type trunk", "port trunk allow-pass vlan 10 20"]},
+        {"dev": "SW2", "cmd": "display current-configuration interface GigabitEthernet0/0/4", "expect": "port default vlan 10"},
+        {"dev": "SW2", "cmd": "display current-configuration interface GigabitEthernet0/0/2", "expect": "port trunk allow-pass vlan 10 20"},
+        {"dev": "SW3", "cmd": "display current-configuration interface GigabitEthernet0/0/2", "expect": "port default vlan 101"},
+        {"dev": "SW1", "cmd": "display vlan 10", "expect": ["UT:GE0/0/3(", "GE0/0/4(U)", "GE0/0/5(", "GE0/0/6(", "GE0/0/7(", "GE0/0/8(", "TG:GE0/0/1(U) GE0/0/2(U)"]},
+        {"dev": "SW1", "cmd": "display vlan 20", "expect": ["UT:GE0/0/9(U)", "GE0/0/10(", "GE0/0/11(", "GE0/0/12(", "TG:GE0/0/1(U) GE0/0/2(U)"]},
+        {"dev": "SW2", "cmd": "display vlan 10", "expect": ["UT:GE0/0/3(", "GE0/0/4(U)", "GE0/0/5(", "GE0/0/6(", "GE0/0/7(", "GE0/0/8(", "TG:GE0/0/1(U) GE0/0/2(U)"]},
+        {"dev": "SW2", "cmd": "display vlan 20", "expect": "TG:GE0/0/1(U) GE0/0/2(U)"},
+        {"dev": "SW3", "cmd": "display vlan 10", "expect": "TG:GE0/0/1(U) GE0/0/3(U)"},
+        {"dev": "SW3", "cmd": "display vlan 20", "expect": "TG:GE0/0/1(U) GE0/0/3(U)"}
+      ]
+    },
+    {
+      "id": "s3",
+      "title": "启用 RSTP 并指定 SW3 为根桥",
+      "brief": "SW1、SW2、SW3 运行 RSTP；SW3 优先级设为 0，SW1 为 4096，SW2 为 8192。收敛后 SW3 的交换机互联口为指定口，SW2 连接 SW1 的 GE0/0/1 为备用口。",
+      "why": "根桥的端口为 DESI 指定口。设置确定的优先级后，SW1–SW2 的冗余链路由 SW2 一端阻塞，避免二层环路。",
+      "hints": ["三台都执行 stp mode rstp。SW3 用 stp priority 0，另两台分别设置 4096、8192。", "用 display stp brief 核对：SW3 的 GE0/0/1 和 GE0/0/3 为 DESI/FORWARDING，SW2 的 GE0/0/1 为 ALTE/DISCARDING。"],
+      "apply": {
+        "SW1": ["system-view", "stp enable", "stp mode rstp", "stp priority 4096", "return"],
+        "SW2": ["system-view", "stp enable", "stp mode rstp", "stp priority 8192", "return"],
+        "SW3": ["system-view", "stp enable", "stp mode rstp", "stp priority 0", "return"]
+      },
+      "check": [
+        {"dev": "SW1", "cmd": "display stp | include CIST Global Info", "expect_any": ["Mode RSTP", "Mode : RSTP"]},
+        {"dev": "SW2", "cmd": "display stp | include CIST Global Info", "expect_any": ["Mode RSTP", "Mode : RSTP"]},
+        {"dev": "SW3", "cmd": "display stp | include CIST Global Info", "expect_any": ["Mode RSTP", "Mode : RSTP"]},
+        {"dev": "SW1", "cmd": "display current-configuration | include stp instance", "expect": "stp instance 0 priority 4096"},
+        {"dev": "SW2", "cmd": "display current-configuration | include stp instance", "expect": "stp instance 0 priority 8192"},
+        {"dev": "SW3", "cmd": "display current-configuration | include stp instance", "expect": "stp instance 0 priority 0"},
+        {"dev": "SW3", "cmd": "display stp | include CIST RootPortId", "expect": ":0.0", "attempts": 4, "retry_wait": 3},
+        {"dev": "SW3", "cmd": "display stp brief | include 0/0/1[ ]", "expect": ["DESI", "FORWARDING"], "attempts": 4, "retry_wait": 3},
+        {"dev": "SW3", "cmd": "display stp brief | include 0/0/3[ ]", "expect": ["DESI", "FORWARDING"], "attempts": 4, "retry_wait": 3},
+        {"dev": "SW2", "cmd": "display stp brief | include 0/0/1[ ]", "expect": ["ALTE", "DISCARDING"], "attempts": 6, "retry_wait": 5}
+      ]
+    },
+    {
+      "id": "s4",
+      "title": "配置网关及路由器互联地址",
+      "brief": "SW3 的 VLANIF10/20 分别配置 192.168.10.1/24、192.168.20.1/24；VLANIF101=172.16.1.1/30，R1 GE0/0/0=172.16.1.2/30。R1–AR1 使用 172.16.1.5/30、172.16.1.6/30；R1 GE0/0/2=192.168.30.1/24；AR1 GE0/0/2=192.168.40.254/24。AR1–R2 使用 1.1.1.1/30、1.1.1.2/30。",
+      "why": "三层交换机为用户 VLAN 路由；/30 地址只用于相邻路由节点互联。AC 的网关 .1 与 AR1 的 .254 位于同一 VLAN40 子网。",
+      "hints": ["SW3 使用 interface Vlanif10，路由器使用 GigabitEthernet0/0/x。/30 的掩码是 255.255.255.252。", "完成后先 ping 相邻地址，再从 SW3 ping 三台接入 PC。跨 R1 的路由在后续 RIPv2 步骤完成。"],
+      "apply": {
+        "SW3": ["system-view", "interface Vlanif10", "ip address 192.168.10.1 255.255.255.0", "quit", "interface Vlanif20", "ip address 192.168.20.1 255.255.255.0", "quit", "interface Vlanif101", "ip address 172.16.1.1 255.255.255.252", "quit", "return"],
+        "R1": ["system-view", "interface GigabitEthernet0/0/0", "description to-SW3-VLAN101", "ip address 172.16.1.2 255.255.255.252", "undo shutdown", "quit", "interface GigabitEthernet0/0/1", "description to-AR1", "ip address 172.16.1.5 255.255.255.252", "undo shutdown", "quit", "interface GigabitEthernet0/0/2", "description to-PC4", "ip address 192.168.30.1 255.255.255.0", "undo shutdown", "quit", "return"],
+        "AR1": ["system-view", "interface GigabitEthernet0/0/0", "description to-R2-NAT-outside", "ip address 1.1.1.1 255.255.255.252", "undo shutdown", "quit", "interface GigabitEthernet0/0/1", "description to-R1", "ip address 172.16.1.6 255.255.255.252", "undo shutdown", "quit", "interface GigabitEthernet0/0/2", "description to-SW4-VLAN40", "ip address 192.168.40.254 255.255.255.0", "undo shutdown", "quit", "return"],
+        "R2": ["system-view", "interface GigabitEthernet0/0/0", "description to-AR1", "ip address 1.1.1.2 255.255.255.252", "undo shutdown", "quit", "interface GigabitEthernet0/0/1", "description to-SW5-Trunk", "undo shutdown", "quit", "return"]
+      },
+      "check": [
+        {"dev": "R1", "cmd": "ping -c 3 172.16.1.1", "expect": "0.00% packet loss"},
+        {"dev": "R1", "cmd": "ping -c 3 172.16.1.6", "expect": "0.00% packet loss"},
+        {"dev": "AR1", "cmd": "ping -c 3 1.1.1.2", "expect": "0.00% packet loss"},
+        {"dev": "SW3", "cmd": "ping -c 3 192.168.10.10", "expect": "0.00% packet loss"},
+        {"dev": "SW3", "cmd": "ping -c 3 192.168.20.10", "expect": "0.00% packet loss"},
+        {"dev": "SW3", "cmd": "ping -c 3 192.168.10.20", "expect": "0.00% packet loss"}
+      ]
+    },
+    {
+      "id": "s5",
+      "title": "配置外网 VLAN 与 R2 单臂路由",
+      "brief": "SW5 的 GE0/0/1 属于 VLAN100，GE0/0/2–5 属于 VLAN200，GE0/0/24 为放行 VLAN100/200 的 Trunk。R2 GE0/0/1.100=2.2.2.1/24，GE0/0/1.200=3.3.3.1/24，并开启 dot1q 终结与 ARP 广播。",
+      "why": "两个外网网段共用 R2 的一个物理接口；子接口依据 VLAN 标签路由。R2 不配置通往私网的路由，后续内网访问依靠 AR1 的 NAT 返回。",
+      "hints": ["子接口命令顺序：dot1q termination vid 100 → ip address ... → arp broadcast enable。", "Server1 网关 2.2.2.1，PC5 地址 3.3.3.5/24、网关 3.3.3.1。R2 应分别 ping 通这两个终端。"],
+      "apply": {
+        "SW5": ["system-view", "vlan batch 100 200", "interface GigabitEthernet0/0/1", "port link-type access", "port default vlan 100", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/2", "port link-type access", "port default vlan 200", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/3", "port link-type access", "port default vlan 200", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/4", "port link-type access", "port default vlan 200", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/5", "port link-type access", "port default vlan 200", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/24", "port link-type trunk", "port trunk allow-pass vlan 100 200", "quit", "return"],
+        "R2": ["system-view", "interface GigabitEthernet0/0/1.100", "dot1q termination vid 100", "ip address 2.2.2.1 255.255.255.0", "arp broadcast enable", "quit", "interface GigabitEthernet0/0/1.200", "dot1q termination vid 200", "ip address 3.3.3.1 255.255.255.0", "arp broadcast enable", "quit", "return"]
+      },
+      "check": [
+        {"dev": "SW5", "cmd": "display vlan 100", "expect": ["UT:GE0/0/1(U)", "TG:GE0/0/24(U)"]},
+        {"dev": "SW5", "cmd": "display vlan 200", "expect": ["UT:GE0/0/2(", "GE0/0/3(U)", "GE0/0/4(", "GE0/0/5(", "TG:GE0/0/24(U)"]},
+        {"dev": "R2", "cmd": "display current-configuration interface GigabitEthernet0/0/1.100", "expect": ["dot1q termination vid 100", "ip address 2.2.2.1", "arp broadcast enable"]},
+        {"dev": "R2", "cmd": "display current-configuration interface GigabitEthernet0/0/1.200", "expect": ["dot1q termination vid 200", "ip address 3.3.3.1", "arp broadcast enable"]},
+        {"dev": "R2", "cmd": "ping -c 3 2.2.2.6", "expect": "0.00% packet loss"},
+        {"dev": "R2", "cmd": "ping -c 3 3.3.3.5", "expect": "0.00% packet loss"}
+      ]
+    },
+    {
+      "id": "s6",
+      "title": "配置 VLAN40、AC 网关和 DHCP",
+      "brief": "SW4 GE0/0/1–3 均为 VLAN40 Access；AC1 GE0/0/1 同样为 VLAN40 Access，VLANIF40=192.168.40.1/24。AC 用接口地址池分配 AP 和无线用户地址：DNS 为 192.168.40.1、8.8.8.8，租期 5 天，排除 AR1 的 192.168.40.254。AC 缺省路由指向 AR1，CAPWAP 源接口指定 VLANIF40。",
+      "why": "AP 管理和业务使用同一 VLAN40，AP 启动后直接广播获取地址并发现同网段 AC；隧道解封装后的无线用户报文也在 AC 的 VLANIF40 路由。DHCP 自动保留接口自身 .1，另排除 AR1 的 .254。DNS .1 按题目下发，DNS 解析服务需另行配置。",
+      "hints": ["AC 先 dhcp enable，再到 Vlanif40 配置 dhcp select interface、dhcp server dns-list、dhcp server lease day 5 hour 0 minute 0。", "排除地址：dhcp server excluded-ip-address 192.168.40.254。系统视图配置 capwap source interface Vlanif40 和 ip route-static 0.0.0.0 0.0.0.0 192.168.40.254。"],
+      "apply": {
+        "SW4": ["system-view", "vlan batch 40", "interface GigabitEthernet0/0/1", "port link-type access", "port default vlan 40", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/2", "port link-type access", "port default vlan 40", "stp edged-port enable", "quit", "interface GigabitEthernet0/0/3", "port link-type access", "port default vlan 40", "quit", "return"],
+        "AC1": ["system-view", "vlan batch 40", "dhcp enable", "interface GigabitEthernet0/0/1", "port link-type access", "port default vlan 40", "quit", "interface Vlanif40", "ip address 192.168.40.1 255.255.255.0", "dhcp select interface", "dhcp server excluded-ip-address 192.168.40.254", "dhcp server dns-list 192.168.40.1 8.8.8.8", "dhcp server lease day 5 hour 0 minute 0", "quit", "capwap source interface Vlanif40", "ip route-static 0.0.0.0 0.0.0.0 192.168.40.254", "return"]
+      },
+      "check": [
+        {"dev": "SW4", "cmd": "display vlan 40", "expect": "UT:GE0/0/1(U) GE0/0/2(U) GE0/0/3(U)"},
+        {"dev": "AC1", "cmd": "display current-configuration interface GigabitEthernet0/0/1", "expect": ["port link-type access", "port default vlan 40"]},
+        {"dev": "AC1", "cmd": "display current-configuration interface Vlanif40", "expect": ["ip address 192.168.40.1 255.255.255.0", "dhcp select interface", "dhcp server excluded-ip-address 192.168.40.254", "dhcp server dns-list 192.168.40.1 8.8.8.8", "dhcp server lease day 5 hour 0 minute 0"]},
+        {"dev": "AC1", "cmd": "display current-configuration | include capwap source", "expect_any": ["capwap source interface vlanif40", "capwap source interface Vlanif40"]},
+        {"dev": "AC1", "cmd": "display current-configuration | include route-static", "expect": "ip route-static 0.0.0.0 0.0.0.0 192.168.40.254"},
+        {"dev": "AC1", "cmd": "ping -c 3 192.168.40.254", "expect": "0.00% packet loss"}
+      ]
+    },
+    {
+      "id": "s7",
+      "title": "运行 RIPv2 并下发园区缺省路由",
+      "brief": "SW3、R1、AR1 运行 RIPv2，关闭自动汇总。SW3 发布 VLAN10/20 和 172.16.0.0，R1 发布 VLAN30 和 172.16.0.0，AR1 发布 VLAN40 和 172.16.0.0。用户接口设为 silent-interface。AR1 的缺省路由指向 1.1.1.2，并通过 RIP 向园区发布缺省。",
+      "why": "RIP 的 network 使用主类网络：两个 /30 互联段都由 network 172.16.0.0 匹配。RIP 在 AR1 的内侧结束，R2 只承载模拟外网直连网络。",
+      "hints": ["rip 1 → version 2 → undo summary → network ...；SW3 用户接口与 AR1 无线侧配置 silent-interface。", "AR1 系统视图添加缺省路由，RIP 视图 default-route originate。SW3 应学到 192.168.30.0/24、192.168.40.0/24 和缺省路由。"],
+      "apply": {
+        "SW3": ["system-view", "rip 1", "version 2", "undo summary", "network 172.16.0.0", "network 192.168.10.0", "network 192.168.20.0", "silent-interface Vlanif10", "silent-interface Vlanif20", "quit", "return"],
+        "R1": ["system-view", "rip 1", "version 2", "undo summary", "network 172.16.0.0", "network 192.168.30.0", "silent-interface GigabitEthernet0/0/2", "quit", "return"],
+        "AR1": ["system-view", "ip route-static 0.0.0.0 0.0.0.0 1.1.1.2", "rip 1", "version 2", "undo summary", "network 172.16.0.0", "network 192.168.40.0", "silent-interface GigabitEthernet0/0/2", "default-route originate", "quit", "return"]
+      },
+      "check": [
+        {"dev": "SW3", "cmd": "display rip 1", "expect": ["RIP version : 2", "Summary : Disabled"]},
+        {"dev": "R1", "cmd": "display rip 1", "expect": ["RIP version : 2", "Summary : Disabled"]},
+        {"dev": "AR1", "cmd": "display rip 1", "expect": ["RIP version : 2", "Summary : Disabled"]},
+        {"dev": "SW3", "cmd": "display ip routing-table protocol rip", "expect": ["192.168.30.0/24", "192.168.40.0/24", "0.0.0.0/0"], "attempts": 6, "retry_wait": 10},
+        {"dev": "AR1", "cmd": "display ip routing-table protocol rip", "expect": ["192.168.10.0/24", "192.168.20.0/24", "192.168.30.0/24"], "attempts": 6, "retry_wait": 10},
+        {"dev": "SW3", "cmd": "ping -a 192.168.10.1 -c 3 192.168.30.10", "expect": "0.00% packet loss"},
+        {"dev": "AC1", "cmd": "ping -a 192.168.40.1 -c 3 192.168.10.10", "expect": "0.00% packet loss"}
+      ]
+    },
+    {
+      "id": "s8",
+      "title": "创建 WLAN 模板并发布 mywifi",
+      "brief": "在 AC1 创建名为 wlan 的域管理、安全、SSID 和 VAP 模板；SSID 为 mywifi，开放认证，VAP 使用 tunnel 转发、业务 VLAN40。创建 AP 组 aps，引用域管理模板，并在 radio 0、radio 1 下绑定 VAP 模板。AP 认证模式设为 no-auth。",
+      "why": "no-auth 指 AP 接入认证方式；终端开放接入由安全模板的 security open 决定。隧道转发使无线业务经 CAPWAP 到 AC，再由 AC 的 VLANIF40 网关转发。",
+      "hints": ["进入 wlan 视图后依次创建 regulatory-domain-profile、security-profile、ssid-profile、vap-profile，名称全部为 wlan。", "VAP 视图：forward-mode tunnel；service-vlan vlan-id 40；security-profile wlan；ssid-profile wlan。AP 组 aps 的两个 radio 视图分别执行 vap-profile wlan wlan 1。"],
+      "apply": {
+        "AC1": ["system-view", "wlan", "ap auth-mode no-auth", "regulatory-domain-profile name wlan", "country-code CN", "quit", "security-profile name wlan", "security open", "quit", "ssid-profile name wlan", "ssid mywifi", "quit", "vap-profile name wlan", "forward-mode tunnel", "service-vlan vlan-id 40", "security-profile wlan", "ssid-profile wlan", "quit", "ap-group name aps", "regulatory-domain-profile wlan", "radio 0", "vap-profile wlan wlan 1", "quit", "radio 1", "vap-profile wlan wlan 1", "quit", "quit", "quit", "return"]
+      },
+      "check": [
+        {"dev": "AC1", "cmd": "display current-configuration", "expect": ["ap auth-mode no-auth", "regulatory-domain-profile name wlan", "security-profile name wlan", "ssid-profile name wlan", "ssid mywifi", "vap-profile name wlan", "service-vlan vlan-id 40", "ap-group name aps", "vap-profile wlan wlan 1"]},
+        {"dev": "AC1", "cmd": "display regulatory-domain-profile name wlan", "expect": "Country code : CN"},
+        {"dev": "AC1", "cmd": "display security-profile name wlan", "expect": "Security policy : Open system"},
+        {"dev": "AC1", "cmd": "display vap-profile name wlan", "expect": ["Forward mode : tunnel", "Service VLAN ID : 40", "SSID profile : wlan", "Security profile : wlan"]}
+      ]
+    },
+    {
+      "id": "s9",
+      "title": "将 AP1 加入 aps 并等待上线",
+      "brief": "AC1 的 AP 0 绑定固定 MAC 00e0-fc40-0001，命名 AP1 并加入 aps。AP1 保持 Fit 模式和 DHCP 获取地址。等待 display ap all 中 AP1 的组名为 aps、状态为 nor；首次启动通常需要数分钟。更改 AP 组若出现确认提示，输入 y。",
+      "why": "拓扑中的固定 MAC 必须与 AC 注册项匹配。no-auth 允许接入，预注册用于固定 AP ID、名称和所属组，后续检查可重复执行。",
+      "hints": ["在 wlan 视图执行 ap-id 0 ap-mac 00e0-fc40-0001，进入 AP 视图后设置 ap-name AP1 和 ap-group aps。", "若设备不在线，先在 AC 检查 VLANIF40 与 DHCP 地址池，再核对 SW4 的三个端口均为 VLAN40 Access。用 display ap all 查看状态。"],
+      "apply": {
+        "AC1": ["system-view", "wlan", "ap-id 0 ap-mac 00e0-fc40-0001", "ap-name AP1", "ap-group aps", "quit", "quit", "return"]
+      },
+      "check": [
+        {"dev": "AC1", "cmd": "display ap all | include 00e0-fc40-0001.*nor", "expect": "00e0-fc40-0001 AP1 aps 192.168.40.", "attempts": 6, "retry_wait": 15},
+        {"dev": "AC1", "cmd": "display vap all | include AP1[ ]+0[ ]+1", "expect": ["AP1 0 1", "ON Open", "mywifi"], "attempts": 6, "retry_wait": 10},
+        {"dev": "AC1", "cmd": "display vap all | include AP1[ ]+1[ ]+1", "expect": ["AP1 1 1", "ON Open", "mywifi"], "attempts": 6, "retry_wait": 10}
+      ]
+    },
+    {
+      "id": "s10",
+      "title": "关联 STA 和手机并获取 DHCP 地址",
+      "brief": "在 eNSP 双击 STA1 和 Cellphone1，启用无线网卡，扫描并连接开放 SSID mywifi；地址选择 DHCP/自动获取。两台终端应取得 192.168.40.0/24 内的不同地址，网关和主 DNS 为 192.168.40.1，备用 DNS 为 8.8.8.8，租期 5 天。完成界面操作后点击检查，AC 必须同时看到两台终端。",
+      "why": "终端关联是 eNSP 的图形界面操作。自动检查读取 AC 的实际 STA 表，只有两台指定 MAC 都上线才通过；地址不得与 AC .1 或 AR1 .254 冲突。",
+      "hints": ["若没有 mywifi，先确认 AP 为 nor、VAP 为 on；若已关联但无地址，检查 DHCP 与业务 VLAN40。", "STA1 MAC=5489-9840-0011，Cellphone1 MAC=5489-9840-0012。AC 执行 display station all、display ip pool interface Vlanif40 used。"],
+      "apply": {"AC1": ["display station all", "display ip pool interface Vlanif40 used"]},
+      "check": [
+        {"dev": "AC1", "cmd": "display station all | include AP1.*192.168.40.*mywifi", "expect": ["5489-9840-0011", "5489-9840-0012"], "attempts": 6, "retry_wait": 5},
+        {"dev": "AC1", "cmd": "display ip pool interface Vlanif40 used", "expect": ["00e0-fc40-0001 DHCP", "5489-9840-0011 DHCP", "5489-9840-0012 DHCP"], "attempts": 6, "retry_wait": 5}
+      ]
+    },
+    {
+      "id": "s11",
+      "title": "配置 AR1 Easy-IP 并验证转换会话",
+      "brief": "AR1 基本 ACL2000 放行 192.168.0.0/16 与实验互联 172.16.0.0/16，外网口 GE0/0/0 引用 nat outbound 2000。用 R1 的内网源地址 192.168.30.1 ping Server1，并立即查看 AR1 的 NAT 会话，确认转换后源地址为 1.1.1.1。",
+      "why": "必须让报文从 AR1 内侧进入并从外侧离开，才能验证 Easy-IP。R2 没有私网回程路由，成功回复加上 NAT 会话共同证明地址转换生效。",
+      "hints": ["AR1：acl number 2000 → rule 5 permit source 192.168.0.0 0.0.255.255 → rule 10 permit source 172.16.0.0 0.0.255.255。", "AR1 的 GE0/0/0 下 nat outbound 2000。R1 发 ping -a 192.168.30.1 -c 3 2.2.2.6 后，立即在 AR1 执行 display nat session all。"],
+      "apply": {
+        "AR1": ["system-view", "acl number 2000", "rule 5 permit source 192.168.0.0 0.0.255.255", "rule 10 permit source 172.16.0.0 0.0.255.255", "quit", "interface GigabitEthernet0/0/0", "nat outbound 2000", "quit", "return"]
+      },
+      "check": [
+        {"dev": "AR1", "cmd": "display current-configuration interface GigabitEthernet0/0/0", "expect": "nat outbound 2000"},
+        {"dev": "AR1", "cmd": "display nat outbound", "expect": ["GigabitEthernet0/0/0", "2000", "1.1.1.1", "easyip"]},
+        {"dev": "R1", "cmd": "ping -a 192.168.30.1 -c 3 2.2.2.6", "expect": "0.00% packet loss"},
+        {"dev": "AR1", "cmd": "display nat session all", "expect": ["SrcAddr Vpn : 192.168.30.1", "DestAddr Vpn : 2.2.2.6", "New SrcAddr : 1.1.1.1"], "timeout": 90}
+      ]
+    },
+    {
+      "id": "s12",
+      "title": "完成有线与无线端到端验收",
+      "brief": "自动检查跨 VLAN、园区到无线网关、两个外网网段以及两台无线终端在线。另在 eNSP 的 PC1–PC4、STA1、Cellphone1 中分别 ping 2.2.2.6 和 3.3.3.5；PC1 与 PC3 同 VLAN 互通、PC1 与 PC2 跨 VLAN 互通。可在 Server1 开启 HTTP 作为额外业务验证。最后在网络设备保存配置，并在 eNSP 保存拓扑。",
+      "why": "设备发出的带源地址 ping 可验证主要三层与 NAT 路径；终端实际发包才能覆盖接入口、无线关联、DHCP 网关以及业务回程的完整链路。8.8.8.8 仅按题目作为备用 DNS 下发，本拓扑未接真实互联网。",
+      "hints": ["先通本网关，再通内网远端，最后通外网。若只有跨网失败，查 RIP 与缺省；若只有无线失败，查 STA 地址、AP 状态、VAP 状态和业务 VLAN。", "在 AC 查看 display station all 和 DHCP 租约；在 AR1 查看 display nat session all；在 SW3 查看 display stp brief 与 display ip routing-table。人工终端测试结果请按说明中的验收表记录。"],
+      "apply": {
+        "SW3": ["ping -a 192.168.10.1 -c 3 192.168.20.10", "ping -a 192.168.20.1 -c 3 192.168.10.20"],
+        "R1": ["ping -a 192.168.30.1 -c 3 3.3.3.5"],
+        "AC1": ["ping -a 192.168.40.1 -c 3 2.2.2.6", "display station all"]
+      },
+      "check": [
+        {"dev": "SW3", "cmd": "ping -a 192.168.10.1 -c 3 192.168.20.10", "expect": "0.00% packet loss"},
+        {"dev": "SW3", "cmd": "ping -a 192.168.20.1 -c 3 192.168.10.20", "expect": "0.00% packet loss"},
+        {"dev": "R1", "cmd": "ping -a 192.168.30.1 -c 3 3.3.3.5", "expect": "0.00% packet loss"},
+        {"dev": "AC1", "cmd": "ping -a 192.168.40.1 -c 3 2.2.2.6", "expect": "0.00% packet loss"},
+        {"dev": "AR1", "cmd": "display nat session all", "expect": ["SrcAddr Vpn : 192.168.40.1", "DestAddr Vpn : 2.2.2.6", "New SrcAddr : 1.1.1.1"], "timeout": 90},
+        {"dev": "AC1", "cmd": "display station all", "expect": ["5489-9840-0011", "5489-9840-0012"]}
+      ]
+    }
+  ]
+}

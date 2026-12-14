@@ -107,7 +107,7 @@ def gen_one(tid, title, level, cat, thinking=True):
 只输出 JSON。"""
     r = ai.chat([{"role": "user", "content": prompt}], system=SYSTEM, json_mode=True,
                 temperature=0.3, timeout=240, max_tokens=16384, thinking=thinking)
-    if not (r.get("content") or "").strip():
+    if r.get("ok") and not (r.get("content") or "").strip():
         r = ai.chat([{"role": "user", "content": prompt + "\n\n上次输出为空。请直接输出 JSON 本体。"}],
                     system=SYSTEM, json_mode=False, temperature=0.3, timeout=240,
                     max_tokens=16384, thinking=False)
