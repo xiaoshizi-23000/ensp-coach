@@ -89,9 +89,10 @@ function setTheme(t) {
 setTheme(localStorage.getItem("theme") || "apple");
 $("#theme").onclick = () => setTheme(document.documentElement.dataset.theme === "apple" ? "huawei" : "apple");
 
-function goLab(id) {
-  localStorage.setItem("lab", id);
-  location.href = "/";
+function goLab(lab) {
+  const params = new URLSearchParams({lab: lab.id});
+  if (lab.level === "HCIE") params.set("track", "hcie");
+  location.href = "/?" + params;
 }
 function goQuiz(cat) {
   location.href = cat ? `/quiz?cat=${encodeURIComponent(cat)}` : "/quiz";
@@ -106,7 +107,11 @@ async function boot() {
   tabs.innerHTML = "";
   (r.tracks || []).forEach((t) => {
     const b = el("button", t.id === (track || (r.tracks[0] || {}).id) ? "on" : "", t.title || t.id);
-    b.onclick = () => { track = t.id; boot(); };
+    b.onclick = () => {
+      track = t.id;
+      history.replaceState(null, "", "/course?track=" + encodeURIComponent(track));
+      boot();
+    };
     tabs.appendChild(b);
   });
   $("#ct").textContent = r.title;
@@ -114,6 +119,11 @@ async function boot() {
   $("#cs").textContent = meta.contentNote || "按考纲把实验排成十站，上一站全部交卷及格才解锁下一站";
   const metaBox = $("#courseMeta");
   metaBox.innerHTML = "";
+  if (track === "hcie") {
+    const practice = el("a", "", "直接练习 HCIE 专项 →");
+    practice.href = "/?track=hcie";
+    metaBox.appendChild(practice);
+  }
   if (meta.certVersion) metaBox.appendChild(el("span", null, meta.certVersion));
   if (meta.examCode) metaBox.appendChild(el("span", null, meta.examCode));
   if (meta.lastVerified) metaBox.appendChild(el("span", null, "内容核验 " + meta.lastVerified));
@@ -145,7 +155,7 @@ async function boot() {
     s.labs.forEach((l) => {
       const row = el("div", "slab" + (s.unlocked ? "" : " locked"));
       const t = el("div", "t");
-      t.appendChild(el("i", null, "实验"));
+      t.appendChild(el("i", null, l.level === "HCIE" ? "HCIE" : "实验"));
       t.appendChild(document.createTextNode(l.title));
       row.appendChild(t);
       if (l.score != null) {
@@ -153,7 +163,7 @@ async function boot() {
       }
       if (s.unlocked) {
         const b = el("button", l.score != null ? "ghost" : "", l.score != null ? "再做一遍" : "去做实验");
-        b.onclick = () => goLab(l.id);
+        b.onclick = () => goLab(l);
         row.appendChild(b);
       }
       lw.appendChild(row);

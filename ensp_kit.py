@@ -194,18 +194,81 @@ def dev_xml(d, com_port):
     )
 
 
-def layout(devices):
-    cols = 4
-    for i, d in enumerate(devices):
-        d.setdefault("x", 160 + (i % cols) * 220)
-        d.setdefault("y", 140 + (i // cols) * 180)
+def layout(devices, links=None, *, arrange=False):
+    # Respect explicit native coordinates, including intentional groups and
+    # large canvases. Only arrange the entire graph when requested or missing.
+    fixed = {d["name"]: (d["x"], d["y"]) for d in devices
+             if not arrange and all(type(d.get(k)) in (int, float) and 0 <= d[k] <= 3000 for k in ("x", "y"))}
+    if len(fixed) == len(devices):
+        return
+    names = [device["name"] for device in devices]
+    neighbors = {name: set() for name in names}
+    for link in links or []:
+        a, b = link.get("a"), link.get("b")
+        if a in neighbors and b in neighbors and a != b:
+            neighbors[a].add(b)
+            neighbors[b].add(a)
+    def order(name):
+        return (-len(neighbors[name]), names.index(name))
+
+    remaining = set(names)
+    rows = []
+    while remaining:
+        root = min(remaining, key=order)
+        if len(neighbors[root]) == 2:
+            # Start a linear component at an end, rather than in the middle.
+            component = [root]
+            for node in component:
+                component.extend(n for n in neighbors[node] if n not in component)
+            ends = [n for n in component if len(neighbors[n]) == 1]
+            if ends:
+                root = min(ends, key=order)
+        remaining.remove(root)
+        if not neighbors[root]:
+            if not rows or len(rows[-1]) >= 5 or neighbors[rows[-1][0]]:
+                rows.append([])
+            rows[-1].append(root)
+            continue
+        levels = [[root]]
+        while True:
+            adjacent = set().union(*(neighbors[n] for n in levels[-1])) & remaining
+            if not adjacent:
+                break
+            remaining -= adjacent
+            levels.append(sorted(adjacent, key=lambda n: (
+                min(i for i, parent in enumerate(levels[-1]) if n in neighbors[parent]), order(n))))
+        # Fold long chains into alternating rows. Wide fan-outs get multiple
+        # rows instead of a single one that would exceed the native bounds.
+        if all(len(level) == 1 for level in levels):
+            chain = [level[0] for level in levels]
+            for i in range(0, len(chain), 6):
+                row = chain[i:i + 6]
+                rows.append(row[::-1] if i % 12 else row)
+        else:
+            for level in levels:
+                rows.extend(level[i:i + 7] for i in range(0, len(level), 7))
+    width = max(map(len, rows), default=1)
+    step = min(150, 2800 // max(1, len(rows) - 1))
+    positions = {name: (int(100 + (col + (width - len(row)) / 2) * 215), 85 + i * step)
+                 for i, row in enumerate(rows) for col, name in enumerate(row)}
+    occupied = list(fixed.values())
+    for device in devices:
+        if device["name"] in fixed:
+            continue
+        x, y = positions[device["name"]]
+        if any(abs(x - px) < 130 and abs(y - py) < 85 for px, py in occupied):
+            slots = ((cx, cy) for cx in range(100, 2900, 200) for cy in range(85, 2900, 135)
+                     if all(abs(cx - px) >= 130 or abs(cy - py) >= 85 for px, py in occupied))
+            x, y = min(slots, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2)
+        device["x"], device["y"] = x, y
+        occupied.append((x, y))
 
 
 def build_topo(lab, base_port=2000):
     devices = []
     for d in lab["devices"]:
         devices.append(dict(d, id=str(uuid.uuid4()).upper()))
-    layout(devices)
+    layout(devices, lab.get("links"))
     by_name = {d["name"]: d for d in devices}
     for d in devices:
         d["com_port"] = 0

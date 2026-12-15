@@ -1,5 +1,5 @@
 const S = {
-  labs: [], lab: null, stepId: null, progress: { done: [] },
+  labs: [], lab: null, hcieOnly: false, stepId: null, progress: { done: [] },
   built: false, ai: false, aiCloud: true, aiPrivacy: "secrets",
   aiProvider: "", aiProviderLabel: "云端 AI", aiModel: "", aiBaseUrl: "", aiProviders: [],
   hintLevel: 0, history: [], lastOutput: "", poll: null, busy: false,
@@ -14,6 +14,7 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": 
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
   localStorage.setItem("theme", t);
+  window.NetworkPanel.redraw();
 }
 setTheme(localStorage.getItem("theme") || "apple");
 
@@ -67,6 +68,12 @@ let clockTimer = null;
 function pad2(n) { return String(n).padStart(2, "0"); }
 
 function elapsed() {
+  const attempt = S.progress?.attempt;
+  if (S.lab?.mode === "timed") {
+    if (!attempt) return "";
+    const seconds = attempt.grade?.elapsed ?? Math.floor(Math.min(Date.now() / 1000, attempt.deadline) - attempt.started);
+    return `${pad2(Math.floor(seconds / 60))}:${pad2(seconds % 60)}`;
+  }
   if (!S.labStart) return "";
   const s = Math.floor((Date.now() - S.labStart) / 1000);
   return `${pad2(Math.floor(s / 60))}:${pad2(s % 60)}`;
@@ -87,20 +94,126 @@ function renderMeta() {
   box.innerHTML = "";
   (S.lab.tags || []).slice(0, 3).forEach((t) => box.appendChild(el("span", "chip hi", t)));
   if (S.lab.level) box.appendChild(el("span", "chip", S.lab.level));
-  (S.lab.syllabus || []).slice(0, 2).forEach((s) => {
+  const step = currentStep();
+  if (S.lab.level === "HCIE" && step) box.appendChild(el("span", "m", `本步 ${step.checks} 项检查`));
+  (S.lab.syllabus || []).filter(s => syShort(s) !== S.lab.level).slice(0, 2).forEach((s) => {
     const c = el("span", "chip sy", syShort(s));
     c.title = s;
     box.appendChild(c);
   });
   box.appendChild(el("span", "m", `第 ${idx || "-"}/${S.lab.steps.length} 步 · 已完成 ${done.length}`));
   const e = elapsed();
-  if (e) box.appendChild(el("span", "m mono", "⏱ " + e));
+  if (e && !isTimed()) box.appendChild(el("span", "m mono", "⏱ " + e));
 }
 
 function startClock() {
   if (clockTimer) clearInterval(clockTimer);
-  clockTimer = setInterval(renderMeta, 1000);
+  clockTimer = setInterval(() => { renderMeta(); updateCountdown(); }, 1000);
   renderMeta();
+}
+
+function isTimed() { return S.lab?.mode === "timed"; }
+
+const compactLayout = matchMedia("(max-width: 1000px)");
+function placeExamSheet() {
+  const container = compactLayout.matches ? $("#compactExam") : $(".ai");
+  container.appendChild($("#examGuide"));
+}
+compactLayout.addEventListener("change", placeExamSheet);
+placeExamSheet();
+
+function updateCountdown() {
+  const attempt = S.progress?.attempt;
+  if (!isTimed() || !attempt || attempt.grade) return;
+  const seconds = Math.max(0, Math.ceil(attempt.deadline - Date.now() / 1000));
+  const clock = $("#examTime");
+  clock.textContent = `${pad2(Math.floor(seconds / 3600))}:${pad2(Math.floor(seconds / 60) % 60)}:${pad2(seconds % 60)}`;
+  clock.classList.toggle("urgent", seconds < 300);
+  if (!seconds) {
+    $("#btnCheck").disabled = true;
+    if (!S.submitting && !S.autoSubmitted) {
+      S.autoSubmitted = true;
+      doGrade(true);
+    }
+  }
+}
+
+function renderTraining() {
+  const lab = S.lab, timed = isTimed();
+  const attempt = S.progress?.attempt, result = attempt?.grade;
+  const fault = lab.mode === "troubleshoot" && lab.verify_baseline;
+  document.body.classList.toggle("timed", timed);
+  $("#training").classList.toggle("hidden", !lab.modes && !timed && !fault);
+  $("#examGuide").classList.toggle("hidden", !timed);
+  $("#modeSwitch").classList.toggle("hidden", !lab.modes);
+  $("#modeSwitch").querySelectorAll("button").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === lab.mode));
+    button.onclick = () => {
+      if (lab.modes && button.dataset.mode !== lab.mode) selectLab(lab.modes[button.dataset.mode]);
+    };
+  });
+  $("#btnGrade").textContent = timed && result ? "查看成绩" : "交卷";
+  $("#btnBuild").textContent = timed && result ? "重新搭建" : "一键搭建";
+  $("#btnBuild").disabled = !!(S.preparing || (timed && attempt && !result));
+  $("#btnReset").disabled = $("#btnBuild").disabled;
+  $("#btnApply").disabled = !!(fault && !S.injected);
+  $("#btnGrade").disabled = !!((timed && !attempt) || S.submitting || (fault && !S.injected));
+  $("#btnCheck").disabled = !!((timed && (!attempt || result)) || (fault && !S.injected));
+  $("#beginAttempt").classList.toggle("hidden", !timed || !!attempt);
+  $("#setupFault").classList.toggle("hidden", !fault || S.injected);
+  $("#setupFault").disabled = !!S.preparing;
+  $("#setupFault").textContent = S.preparing ? "正在布置…" : "布置故障";
+  $("#examTime").textContent = "";
+  $("#examTime").classList.remove("urgent");
+  if (!lab.modes && !timed && !fault) return;
+  const note = $("#trainingNote");
+  $("#trainingScore").textContent = `${lab.steps.length} 项任务 · ${lab.minutes} 分钟 · 100 分`;
+  if (timed) {
+    note.textContent = result ? `${result.expired ? '时间已到' : '已交卷'}，本次得分 ${result.score} 分。重新搭建可再考一次。` :
+      !attempt ? "先一键搭建并启动设备。点击「开始考试」后计时，模拟考期间暂停提示、答案和代做。" :
+      "请逐步检查。每步按限时内最后一次完成的检查计分，未检查的步骤得 0 分。切换页面后继续计时。";
+    updateCountdown();
+  } else if (fault) {
+    note.textContent = S.preparing ? "正在下发基础配置并验证两条专线，连通后自动布置故障。请等待设备完成收敛。" :
+      S.injected ? "三个故障已布置。按现象排查，完成后检查六台终端和原有业务。" :
+      "请一键搭建并启动全部设备。控制台上线后自动布置三个故障，刷新页面后可点击「布置故障」继续。";
+  } else {
+    note.textContent = lab.intro;
+  }
+}
+
+async function beginAttempt() {
+  if (!isTimed() || S.progress.attempt || S.busy) return;
+  const seq = S.selectSeq;
+  $("#beginAttempt").disabled = true;
+  const r = await api(`/api/lab/${S.lab.id}/begin`, {});
+  $("#beginAttempt").disabled = false;
+  if (seq !== S.selectSeq) return;
+  if (!r.ok) return toast(r.error || "未能开始考试");
+  S.progress = r.progress;
+  renderTraining(); renderStepper(); renderMeta();
+}
+
+async function prepareFault() {
+  if (S.preparing || S.injected || S.lab?.mode !== "troubleshoot") return;
+  const seq = S.selectSeq;
+  if (S.lab.verify_baseline) {
+    const st = await refreshStatus();
+    if (seq !== S.selectSeq || S.preparing || S.injected) return;
+    if (!st?.built || st.up !== st.total) return toast("请先搭建并启动所有设备");
+  }
+  S.preparing = true;
+  renderTraining();
+  const r = await api(`/api/lab/${S.lab.id}/inject`, {});
+  if (seq !== S.selectSeq) return;
+  S.preparing = false;
+  S.injected = !!r.ok;
+  renderTraining();
+  if (!r.ok && S.lab.verify_baseline) {
+    const failed = (r.report || []).filter(item => !item.ok && !item.pass).map(item => item.dev);
+    $("#trainingNote").textContent = [r.error, [...new Set(failed)].join("、"), "可点击「布置故障」重试。"].filter(Boolean).join(" ");
+  }
+  toast(r.ok ? "环境已布置好，按现象开始排查" : (r.error || "故障注入没成功"));
 }
 
 function currentStep() {  if (!S.lab) return null;
@@ -116,12 +229,16 @@ async function boot() {
   const r = await api("/api/labs");
   S.labs = r.labs || []; S.calibrated = !!r.calibrated;
   syncAiStatus(r);
+  const params = new URLSearchParams(location.search);
+  S.hcieOnly = params.get("track") === "hcie" && S.labs.some(l => l.level === "HCIE");
+  if (S.hcieOnly) toggleLabs(false);
   renderLabs();
   loadExam();
   loadKbSide();
-  const wanted = new URLSearchParams(location.search).get("lab") || localStorage.getItem("lab");
-  const initial = S.labs.find((l) => l.id === wanted) || S.labs[0];
-  if (initial) selectLab(initial.id);
+  const wanted = params.get("lab") || localStorage.getItem("lab");
+  const choices = visibleLabs();
+  const supported = choices.some(l => l.id === wanted || Object.values(l.modes || {}).includes(wanted));
+  if (choices.length) selectLab(supported ? wanted : choices[0].id);
   loadEnvironment(true);
 }
 
@@ -147,32 +264,57 @@ function toggleLabs(force) {
   toggleSec("#secLabs", "#labList", "labsClosed", force);
 }
 
+function visibleLabs() {
+  return S.hcieOnly ? S.labs.filter(l => l.level === "HCIE") : S.labs;
+}
+
+function filterLabs(hcieOnly) {
+  S.hcieOnly = hcieOnly;
+  const url = new URL(location.href);
+  if (hcieOnly) url.searchParams.set("track", "hcie");
+  else url.searchParams.delete("track");
+  url.searchParams.delete("lab");
+  history.replaceState(null, "", url);
+  renderLabs();
+  if (hcieOnly && S.lab?.level !== "HCIE" && visibleLabs().length) selectLab(visibleLabs()[0].id);
+}
+
 function renderLabs() {
   const box = $("#labList");
   box.innerHTML = "";
+  box.classList.toggle("hcie-list", S.hcieOnly);
+  const labs = visibleLabs();
+  $("#labsAll").setAttribute("aria-pressed", String(!S.hcieOnly));
+  $("#labsHcie").setAttribute("aria-pressed", String(S.hcieOnly));
   const cnt = $("#labCount");
-  if (cnt) cnt.textContent = S.labs.length;
-  S.labs.forEach((l) => {
-    const d = el("div", "lab" + (S.lab && S.lab.id === l.id ? " on" : ""));
+  if (cnt) cnt.textContent = labs.length;
+  labs.forEach((l) => {
+    const selected = (S.lab?.modes?.practice || S.lab?.id) === l.id;
+    const d = el("div", "lab" + (selected ? " on" : ""));
+    const pick = el("button", "lab-pick");
+    pick.setAttribute("aria-pressed", String(selected));
+    pick.title = l.subtitle;
+    pick.onclick = () => selectLab(l.id);
     const b = el("b", null, l.title);
     if (l.source === "ai") b.appendChild(el("span", "tag", "AI"));
     if (l.source === "user") b.appendChild(el("span", "tag", "自定义"));
     if (l.sandbox) b.appendChild(el("span", "tag", "沙箱"));
-    if (l.verified) b.appendChild(el("span", "tag ok", "已试跑"));
-    d.appendChild(b);
-    d.appendChild(el("span", null, l.subtitle));
+    pick.appendChild(b);
+    pick.appendChild(el("span", "lab-summary", l.subtitle));
     const m = el("div", "meta");
-    m.appendChild(el("i", "lv " + l.level, l.level));
+    if (!S.hcieOnly) m.appendChild(el("i", "lv " + l.level, l.level));
     m.appendChild(el("span", null, l.steps + " 步"));
     m.appendChild(el("span", null, "约 " + l.minutes + " 分钟"));
-    d.appendChild(m);
+    if (l.verified) m.appendChild(el("span", "tag ok", "已试跑"));
+    pick.appendChild(m);
+    d.appendChild(pick);
     if (l.source === "ai" || l.source === "user" || l.sandbox) {
-      const x = el("span", "del", "×");
+      const x = el("button", "del", "×");
       x.title = "删掉这个实验";
+      x.setAttribute("aria-label", "删除" + l.title);
       x.onclick = (e) => delLab(l.id, e);
       d.appendChild(x);
     }
-    d.onclick = () => selectLab(l.id);
     box.appendChild(d);
   });
   const cur = box.querySelector(".lab.on");
@@ -201,13 +343,13 @@ async function delLab(id, ev) {
   }
   await refreshLabs();
   if (wasCurrent) {
-    if (S.labs.length) await selectLab(S.labs[0].id);
+    if (S.labs.length) await selectLab((visibleLabs()[0] || S.labs[0]).id);
     else {
       $("#stepCard").classList.add("hidden");
       $("#empty").classList.remove("hidden");
       $("#labTitle").textContent = "选一个实验开始";
       $("#labSub").textContent = "左边挑一个，然后点右上角「一键搭建」";
-      $("#devices").innerHTML = "";
+      window.NetworkPanel.open(null);
       renderLabs();
     }
   }
@@ -223,6 +365,8 @@ async function selectLab(id) {
   if (seq !== S.selectSeq) return;
   if (!r.ok) return toast(r.error || "加载失败");
   S.lab = r.lab;
+  S.submitting = S.autoSubmitted = S.preparing = false;
+  if (S.lab.level !== "HCIE") S.hcieOnly = false;
   S.progress = r.progress || { done: [] };
   S.built = false;
   const first = S.lab.steps.find((s) => !S.progress.done.includes(s.id)) || S.lab.steps[0];
@@ -231,18 +375,23 @@ async function selectLab(id) {
   S.lastOutput = "";
   S.history = [];
   S.injected = false;
+  window.NetworkPanel.open(S.lab);
   S.labStart = Date.now();
   startClock();
   notice(null);
   $("#labTitle").textContent = S.lab.title;
   $("#labSub").textContent = S.lab.subtitle;
   localStorage.setItem("lab", id);
+  const url = new URL(location.href);
+  if (!S.hcieOnly && url.searchParams.get("track") === "hcie") url.searchParams.delete("track");
+  if (S.hcieOnly || url.searchParams.has("lab")) url.searchParams.set("lab", id);
+  if (url.href !== location.href) history.replaceState(null, "", url);
   $("#empty").classList.add("hidden");
   $("#stepCard").classList.remove("hidden");
   const sandbox = !!S.lab.sandbox || S.lab.mode === "sandbox";
   $("#stepCard").classList.toggle("sandbox-card", sandbox);
   $("#btnGrade").classList.toggle("hidden", sandbox);
-  renderLabs(); renderStepper(); showStep(S.stepId);
+  renderLabs(); renderTraining(); showStep(S.stepId);
   if (sandbox) {
     notice("自由拓扑沙箱不计分。先一键搭建，启动设备后用「Web 终端」配置，或用「快照」保存状态。");
   }
@@ -251,18 +400,42 @@ async function selectLab(id) {
 
 function renderStepper() {
   const box = $("#stepper");
+  const sheet = $("#examSheet");
+  sheet.replaceChildren();
   box.innerHTML = "";
   if (!S.lab) return;
   S.lab.steps.forEach((s, i) => {
-    const d = el("div", "st");
+    const d = el("button", "st");
     const done = S.progress.done.includes(s.id);
     if (done) d.classList.add("done");
-    if (s.id === S.stepId) d.classList.add("on");
+    if (s.id === S.stepId) {
+      d.classList.add("on");
+      d.setAttribute("aria-current", "step");
+    }
     d.appendChild(el("i", null, done ? "" : String(i + 1).padStart(2, "0")));
     d.appendChild(el("b", null, s.title));
+    if (s.points) d.appendChild(el("small", null, s.points + " 分"));
     d.onclick = () => showStep(s.id);
     box.appendChild(d);
+    if (isTimed()) {
+      const checked = S.progress.attempt?.results[s.id];
+      const card = el("button", checked ? (checked.ok ? "passed" : "failed") : "");
+      card.append(el("span", null, pad2(i + 1)), el("span", null, s.title),
+        el("small", null, checked ? (checked.ok ? "通过" : "未通过") : "未检查"));
+      if (s.id === S.stepId) card.setAttribute("aria-current", "step");
+      card.onclick = () => {
+        $("#compactExam").open = false;
+        showStep(s.id);
+        $("#stepCard").scrollIntoView({block: "nearest"});
+      };
+      sheet.appendChild(card);
+    }
   });
+  if (isTimed()) {
+    const checked = Object.keys(S.progress.attempt?.results || {}).length;
+    $("#compactExam summary").textContent = `模拟考答题卡 · 已检查 ${checked}/${S.lab.steps.length}`;
+    $("#examSummary").textContent = `已检查 ${checked}/${S.lab.steps.length} · 通过 ${S.progress.done.length} · 未检查 ${S.lab.steps.length - checked}`;
+  }
   const p = S.lab.steps.length ? S.progress.done.length / S.lab.steps.length : 0;
   $("#bar").style.width = Math.round(p * 100) + "%";
 }
@@ -274,6 +447,7 @@ function showStep(id) {
   const idx = S.lab.steps.findIndex((x) => x.id === id);
   $("#stepNo").textContent = String(idx + 1).padStart(2, "0");
   $("#stepTitle").textContent = s.title;
+  window.NetworkPanel.step(s);
   $("#stepBrief").textContent = s.brief;
   $("#stepWhy").textContent = s.why || "";
   $("#hintBox").classList.add("hidden");
@@ -282,7 +456,11 @@ function showStep(id) {
   $("#btnHint").textContent = "给我提示";
   const sym = $("#symptom");
   if (sym) {
-    if (S.lab.mode === "troubleshoot" && S.lab.symptom) {
+    sym.classList.toggle("checkpoint", !!s.transient);
+    if (s.transient && !S.progress.done.includes(s.id)) {
+      sym.textContent = "请在进入下一步前点击「检查这一步」。交卷时会读取本次搭建的通过记录。";
+      sym.classList.remove("hidden");
+    } else if (S.lab.mode === "troubleshoot" && S.lab.symptom) {
       sym.textContent = S.lab.symptom;
       sym.classList.remove("hidden");
     } else {
@@ -294,28 +472,13 @@ function showStep(id) {
 }
 
 function renderDevices(st) {
-  const box = $("#devices");
-  box.innerHTML = "";
-  if (!st || !st.devices || !st.devices.length) {
-    if (S.lab) {
-      S.lab.devices.forEach((d) => {
-        const n = el("div", "dev");
-        n.appendChild(el("i", "d"));
-        n.appendChild(el("span", null, d.name));
-        n.appendChild(el("small", null, d.model));
-        box.appendChild(n);
-      });
-    }
-    return;
-  }
-  st.devices.forEach((d) => {
-    const n = el("div", "dev" + (d.up ? " up" : ""));
-    n.appendChild(el("i", "d"));
-    n.appendChild(el("span", null, d.name));
-    n.appendChild(el("small", null, d.port ? "console " + d.port : "无命令行"));
-    box.appendChild(n);
-  });
+  window.NetworkPanel.status(st);
 }
+
+window.NetworkPanel.refresh = refreshStatus;
+// The four-second status interval is background observation, not a modal
+// operation. Monitoring may share it; configuration actions still block it.
+window.NetworkPanel.busy = () => S.busy;
 
 async function refreshStatus() {
   if (!S.lab) return null;
@@ -323,8 +486,15 @@ async function refreshStatus() {
   const seq = ++S.statusSeq;
   const st = await api("/api/lab/" + labId + "/status");
   if (seq !== S.statusSeq || !S.lab || S.lab.id !== labId) return null;
-  if (!st.ok) return st;
+  if (!st.ok) {
+    renderDevices(st);
+    return null;
+  }
   S.built = !!st.built;
+  if (S.lab.mode === "troubleshoot" && S.injected !== !!st.injected) {
+    S.injected = !!st.injected;
+    renderTraining();
+  }
   renderDevices(st);
   if (st.built && st.total && st.up === st.total) notice(null);
   return st;
@@ -346,11 +516,7 @@ function startPoll() {
     if (st.total && st.up === st.total) {
       stopPoll();
       if (S.lab.mode === "troubleshoot" && !S.injected) {
-        api(`/api/lab/${labId}/inject`, {}).then((r) => {
-          if (!S.lab || S.lab.id !== labId) return;
-          S.injected = !!r.ok;
-          toast(r.ok ? "环境已布置好，按现象开始排查" : (r.error || "故障注入没成功"));
-        });
+        prepareFault();
       } else {
         toast("设备都起来了，开始第一步吧");
       }
@@ -362,7 +528,7 @@ function startPoll() {
 function stopPoll() { if (S.poll) { clearInterval(S.poll); S.poll = null; } }
 
 async function doBuild() {
-  if (!S.lab || S.busy) return;
+  if (!S.lab || S.busy || S.preparing) return;
   const labId = S.lab.id;
   const selectSeq = S.selectSeq;
   S.busy = true; $("#btnBuild").disabled = true;
@@ -376,6 +542,8 @@ async function doBuild() {
   }
   if (r.lab) {
     S.lab = r.lab;
+    window.NetworkPanel.open(S.lab);
+    if (r.progress) S.progress = r.progress;
     const ids = new Set(S.lab.steps.map((s) => s.id));
     S.progress.done = (S.progress.done || []).filter((id) => ids.has(id));
     const first = S.lab.steps.find((s) => !S.progress.done.includes(s.id)) || S.lab.steps[0];
@@ -384,6 +552,8 @@ async function doBuild() {
     S.lastOutput = "";
     S.history = [];
     S.injected = false;
+    S.autoSubmitted = false;
+    renderTraining();
     $("#labTitle").textContent = S.lab.title;
     $("#labSub").textContent = S.lab.subtitle;
     renderStepper();
@@ -403,8 +573,9 @@ async function doBuild() {
     const p = String(r.topo).replace(/</g, "&lt;");
     notice(`拓扑已生成：<code>${p}</code><br>eNSP 没有自动打开，用 eNSP 的 <b>文件 → 打开</b> 选它就行。右键这个 .topo 关联一次 eNSP，以后就能自动打开了。` + busyHint);
   }
-  renderDevices({ devices: r.devices });
-  if (S.calibrated) {
+  ++S.statusSeq;
+  renderDevices({ built: true, built_at: r.built_at, devices: r.devices, up: 0, total: r.devices.filter(d => d.port).length });
+  if (r.opened && S.calibrated) {
     if (S.buildTimer) clearTimeout(S.buildTimer);
     S.buildTimer = setTimeout(() => {
       S.buildTimer = null;
@@ -418,6 +589,7 @@ async function doBuild() {
 
 function renderCheck(r) {
   const box = $("#output");
+  window.NetworkPanel.checks(r.results || []);
   box.innerHTML = "";
   box.classList.remove("hidden");
   (r.results || []).forEach((x) => {
@@ -480,23 +652,29 @@ async function doDiff() {
 }
 
 async function doCheck() {
-  const s = currentStep(); if (!s || S.busy) return;
+  const s = currentStep(); if (!s || S.busy || $("#btnCheck").disabled) return;
   const labId = S.lab.id;
   const stepId = s.id;
   const selectSeq = S.selectSeq;
   S.busy = true; $("#btnCheck").disabled = true;
   const r = await api(`/api/lab/${labId}/step/${stepId}/check`, {});
   S.busy = false; $("#btnCheck").disabled = false;
+  if (S.selectSeq === selectSeq && r.progress && !S.progress.attempt?.grade) {
+    S.progress = r.progress;
+    renderStepper(); renderMeta();
+  }
+  if (isTimed() || S.lab?.verify_baseline) renderTraining();
   if (!isCurrentStep(labId, stepId, selectSeq)) return;
-  if (r.error) { toast(r.error); return; }
+  if (r.error) { window.NetworkPanel.checks([]); toast(r.error); return; }
   renderCheck(r);
-  if (!r.ok) {
+  if (!r.ok && !isTimed() && S.lab.mode !== "troubleshoot") {
     api(`/api/lab/${labId}/step/${stepId}/diff`, {}).then((d) => {
       if (isCurrentStep(labId, stepId, selectSeq)) renderDiff(d, true);
     }).catch(() => {});
   }
   if (r.ok) {
     if (!S.progress.done.includes(s.id)) S.progress.done.push(s.id);
+    if (s.transient) $("#symptom").classList.add("hidden");
     renderStepper();
     renderMeta();
     const next = S.lab.steps.find((x) => !S.progress.done.includes(x.id));
@@ -511,7 +689,7 @@ async function doCheck() {
       bar.appendChild(b);
     } else {
       const b = el("button", "btn primary", "做完了，去交卷");
-      b.onclick = doGrade;
+      b.onclick = () => doGrade();
       bar.appendChild(b);
     }
     $("#output").appendChild(bar);
@@ -689,7 +867,7 @@ function stopStream() {
 }
 
 async function send(text) {
-  if (S.streaming) return;
+  if (S.streaming || isTimed()) return;
   const q = (text || $("#input").value || "").trim();
   if (!q) return;
   if (S.aiCloud && !S.ai) {
@@ -1157,12 +1335,26 @@ async function saveExam() {
   toast(ids.length ? `试卷收好了，共 ${ids.length} 题` : "试卷清空了");
 }
 
-async function doGrade() {
-  if (!S.lab) return;
-  if (!confirm("交卷会把当前所有检查点重跑一遍，按完成情况和扣分算总分。继续？")) return;
+async function doGrade(automatic = false) {
+  if (!S.lab || S.submitting) return;
+  if (isTimed() && S.progress.attempt?.grade) return showGrade(S.progress.attempt.grade);
+  const observation = S.lab.steps.some(step => step.transient) ? '中间状态以本次搭建的分步检查记录为准。' : '';
+  const prompt = isTimed() ? "交卷后不能修改成绩。每步按限时内最后一次完成的检查计分，未检查的步骤得 0 分。确认交卷？" :
+    `交卷将重新检查设备的最终状态并计算成绩。${observation}继续？`;
+  if (!automatic && !confirm(prompt)) return;
+  const labId = S.lab.id, seq = S.selectSeq;
+  S.submitting = true;
+  $("#btnGrade").disabled = true;
   toast("正在判分…");
-  const r = await api(`/api/lab/${S.lab.id}/grade`, {});
+  const r = await api(`/api/lab/${labId}/grade`, {});
+  if (S.lab?.id !== labId || S.selectSeq !== seq) return;
+  S.submitting = false;
+  $("#btnGrade").disabled = false;
   if (!r.ok) return toast(r.error || "判分失败");
+  if (r.timed) {
+    S.progress.attempt.grade = r;
+    renderTraining();
+  }
   showGrade(r);
   loadExam();
 }
@@ -1191,7 +1383,7 @@ function showGrade(r) {
 
   const acts = $("#gradeActs");
   acts.innerHTML = "";
-  const back = el("button", "btn ghost", "回去接着做");
+  const back = el("button", "btn ghost", r.timed ? "返回答题卡" : "回去接着做");
   back.onclick = () => $("#gradeModal").classList.add("hidden");
   acts.appendChild(back);
   const exp = el("button", "btn ghost", "导出成绩单");
@@ -1204,9 +1396,9 @@ function showGrade(r) {
     $("#gradeModal").classList.add("hidden");
     doGrade();
   };
-  acts.appendChild(retry);
+  if (!r.timed) acts.appendChild(retry);
   const course = el("button", "btn", "看考证路线进度");
-  course.onclick = () => { window.open("/course", "ensp-course"); };
+  course.onclick = openCourse;
   acts.appendChild(course);
   const nextItem = ((S.exam && S.exam.items) || []).find((i) => i.score == null && i.id !== S.lab.id);
   if (nextItem) {
@@ -1400,12 +1592,19 @@ on("#envFolder", async () => {
   const r = await api("/api/config/open-folder", {});
   if (!r.ok) environmentError(r.error);
 });
-on("#btnGrade", doGrade);
+on("#btnGrade", () => doGrade());
+on("#beginAttempt", beginAttempt);
+on("#setupFault", prepareFault);
 on("#examClose", () => $("#examModal").classList.add("hidden"));
 on("#examSave", saveExam);
 on("#gradeClose", () => $("#gradeModal").classList.add("hidden"));
 on("#btnGen", openGen);
 on("#btnTopology", () => window.Studio.openTopology(S.lab));
+on("#networkRefresh", async () => {
+  const btn = $("#networkRefresh");
+  btn.disabled = true;
+  try { await refreshStatus(); } finally { btn.disabled = false; }
+});
 on("#btnTerminal", () => window.Studio.openTerminal(S.lab));
 on("#btnSnapshots", () => window.Studio.openSnapshots(S.lab));
 on("#btnSandboxExport", () => window.Studio.exportSandbox(S.lab));
@@ -1435,8 +1634,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (document.querySelector("dialog[open]")) return;
+  if (document.querySelector("dialog[open], .modal:not(.hidden), .map-expanded")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
+  if (isTimed() && ["h", "d"].includes(e.key.toLowerCase())) return;
   const tag = (e.target && e.target.tagName) || "";
   if (tag === "TEXTAREA" || tag === "INPUT") return;
   const k = (e.key || "").toLowerCase();
@@ -1525,7 +1725,13 @@ on("#btnSave", async () => {
   toast(bad.length ? "有设备没存上：" + bad.map((b) => b.dev).join("、") : "全部保存成功");
 });
 on("#btnKB", () => openKB());
-on("#btnCourse", () => window.open("/course", "ensp-course"));
+function openCourse() {
+  const expert = S.hcieOnly || S.lab?.level === "HCIE";
+  window.open(expert ? "/course?track=hcie" : "/course", "ensp-course");
+}
+on("#btnCourse", openCourse);
+on("#labsAll", () => filterLabs(false));
+on("#labsHcie", () => filterLabs(true));
 on("#btnHelp", () => window.open("/help", "ensp-help"));
 on("#kbClose", () => $("#kbModal").classList.add("hidden"));
 on("#secLabs", () => toggleLabs());

@@ -1,0 +1,154 @@
+{
+  "id":"hcie-bgp-policy", "source":"builtin", "level":"HCIE", "minutes":65,
+  "verified":{"ok":true,"model":"AR2220","checks":36},
+  "title":"双出口 BGP 选路与倒换",
+  "subtitle":"按业务前缀分流，验证出口过滤、链路中断与恢复后的回切",
+  "tags":["EBGP","Route-Policy","Local_Pref","IP-Prefix"],
+  "syllabus":["HCIE-Datacom · BGP 属性、路由过滤与业务高可用"],
+  "intro":"企业边界 EDGE 同时接入 WEST 与 EAST。两家上游都提供 A 和 B 两个模拟业务地址。正常时 A 走西侧、B 走东侧，西侧中断时要求两项业务都经东侧可达。EDGE 只向上游发布本地地址。",
+  "devices":[
+    {"name":"WEST","model":"AR2220","x":120,"y":182},
+    {"name":"EDGE","model":"AR2220","x":461,"y":182},
+    {"name":"EAST","model":"AR2220","x":802,"y":182}
+  ],
+  "links":[
+    {"a":"WEST","aPort":"GE0/0/0","b":"EDGE","bPort":"GE0/0/0"},
+    {"a":"EDGE","aPort":"GE0/0/1","b":"EAST","bPort":"GE0/0/0"}
+  ],
+  "txttips":[
+    {"x":104,"y":124,"w":110,"text":"AS 65101"},
+    {"x":446,"y":124,"w":110,"text":"AS 65000"},
+    {"x":787,"y":124,"w":110,"text":"AS 65102"},
+    {"x":265,"y":161,"w":120,"text":"10.1.12.0/30"},
+    {"x":607,"y":161,"w":120,"text":"10.1.23.0/30"},
+    {"x":400,"y":270,"w":200,"text":"EDGE 198.51.100.1/32"},
+    {"x":62,"y":270,"w":211,"text":"A 203.0.113.10/32"},
+    {"x":746,"y":270,"w":211,"text":"B 203.0.113.20/32"}
+  ],
+  "steps":[
+    {
+      "id":"s1","title":"配置出口与业务地址",
+      "brief":"按图命名。西侧 WEST 与 EDGE 的 GE0/0/0 分别用 10.1.12.1、.2，东侧 EDGE 的 GE0/0/1 与 EAST 的 GE0/0/0 分别用 10.1.23.1、.2，均为 /30。EDGE 的 LoopBack0 用 198.51.100.1/32。两台上游各建相同的 LoopBack0 和 LoopBack1，分别表示 A 业务 203.0.113.10/32、B 业务 203.0.113.20/32。",
+      "why":"把相同的两个目的地址放在两台上游路由器上，模拟同一业务的两条可用路径。",
+      "hints":["两端的业务地址相同，互联地址不同。","用 display ip interface brief 检查各设备三行接口的地址、掩码和状态。"],
+      "apply":{
+        "WEST":["system-view","sysname WEST","interface GigabitEthernet0/0/0","ip address 10.1.12.1 30","quit","interface LoopBack0","ip address 203.0.113.10 32","quit","interface LoopBack1","ip address 203.0.113.20 32","return"],
+        "EDGE":["system-view","sysname EDGE","interface GigabitEthernet0/0/0","ip address 10.1.12.2 30","quit","interface GigabitEthernet0/0/1","ip address 10.1.23.1 30","quit","interface LoopBack0","ip address 198.51.100.1 32","return"],
+        "EAST":["system-view","sysname EAST","interface GigabitEthernet0/0/0","ip address 10.1.23.2 30","quit","interface LoopBack0","ip address 203.0.113.10 32","quit","interface LoopBack1","ip address 203.0.113.20 32","return"]
+      },
+      "check":[
+        {"dev":"WEST","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 10.1.12.1/30 up up","LoopBack0 203.0.113.10/32 up up","LoopBack1 203.0.113.20/32 up up"]},
+        {"dev":"EDGE","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 10.1.12.2/30 up up","GigabitEthernet0/0/1 10.1.23.1/30 up up","LoopBack0 198.51.100.1/32 up up"]},
+        {"dev":"EAST","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 10.1.23.2/30 up up","LoopBack0 203.0.113.10/32 up up","LoopBack1 203.0.113.20/32 up up"]}
+      ]
+    },
+    {
+      "id":"s2","title":"在两个上游发布相同业务",
+      "brief":"WEST 属于 AS 65101，EAST 属于 AS 65102。两端以各自物理口地址为 Router ID，指定直连 EDGE 为 AS 65000 的邻居，用 network 发布 A、B 两条 /32。此时只检查本地起源。",
+      "why":"BGP 的 network 要求路由表里已有完全匹配的前缀。两端都发布才有备选路径。",
+      "hints":["通过 BGP 路由表的 NextHop 判断本机起源。","ipv4-family unicast 下精确发布两条主机路由，下一跳应为 0.0.0.0。"],
+      "apply":{
+        "WEST":["system-view","bgp 65101","router-id 10.1.12.1","peer 10.1.12.2 as-number 65000","ipv4-family unicast","network 203.0.113.10 255.255.255.255","network 203.0.113.20 255.255.255.255","return"],
+        "EAST":["system-view","bgp 65102","router-id 10.1.23.2","peer 10.1.23.1 as-number 65000","ipv4-family unicast","network 203.0.113.10 255.255.255.255","network 203.0.113.20 255.255.255.255","return"]
+      },
+      "check":[
+        {"dev":"WEST","cmd":"display bgp routing-table","expect":["*> 203.0.113.10/32 0.0.0.0","*> 203.0.113.20/32 0.0.0.0"]},
+        {"dev":"EAST","cmd":"display bgp routing-table","expect":["*> 203.0.113.10/32 0.0.0.0","*> 203.0.113.20/32 0.0.0.0"]}
+      ]
+    },
+    {
+      "id":"s3","title":"定义三组精确匹配的前缀",
+      "brief":"在 EDGE 建立三条 IP 前缀列表。LOCAL 仅匹配本地 198.51.100.1/32，A 和 B 分别匹配 203.0.113.10/32、203.0.113.20/32。都使用 index 10。",
+      "why":"入方向按业务分类，出方向只放行本地前缀，防止企业边界成为上游间的中转。",
+      "hints":["所有地址都用精确 /32。","在系统视图使用 ip ip-prefix，按列表名称分别检查 index、动作和前缀。"],
+      "apply":{"EDGE":["system-view","ip ip-prefix LOCAL index 10 permit 198.51.100.1 32","ip ip-prefix A index 10 permit 203.0.113.10 32","ip ip-prefix B index 10 permit 203.0.113.20 32","return"]},
+      "check":[
+        {"dev":"EDGE","cmd":"display ip ip-prefix LOCAL","expect":"index: 10 permit 198.51.100.1/32"},
+        {"dev":"EDGE","cmd":"display ip ip-prefix A","expect":"index: 10 permit 203.0.113.10/32"},
+        {"dev":"EDGE","cmd":"display ip ip-prefix B","expect":"index: 10 permit 203.0.113.20/32"}
+      ]
+    },
+    {
+      "id":"s4","title":"提高主路径的 Local_Pref",
+      "brief":"在 EDGE 建立 WEST-IN 和 EAST-IN。两条策略的 permit 节点 10 分别匹配 A 和 B，并将 Local_Pref 设为 200。两条策略各加一个无条件放行的节点 100。",
+      "why":"较大的 Local_Pref 优先。若只有节点 10，另一业务在此方向会被隐式拒绝，主路径故障时就失去了备份。",
+      "hints":["同一策略内先命中具体业务，再放行其余路由。","节点 10 使用 if-match ip-prefix 和 apply local-preference，节点 100 不加匹配条件。"],
+      "apply":{"EDGE":["system-view","route-policy WEST-IN permit node 10","if-match ip-prefix A","apply local-preference 200","quit","route-policy WEST-IN permit node 100","quit","route-policy EAST-IN permit node 10","if-match ip-prefix B","apply local-preference 200","quit","route-policy EAST-IN permit node 100","return"]},
+      "check":[
+        {"dev":"EDGE","cmd":"display route-policy WEST-IN","expect":["permit : 10","if-match ip-prefix A","apply local-preference 200","permit : 100"]},
+        {"dev":"EDGE","cmd":"display route-policy EAST-IN","expect":["permit : 10","if-match ip-prefix B","apply local-preference 200","permit : 100"]}
+      ]
+    },
+    {
+      "id":"s5","title":"建立 EBGP 并绑定进出方向策略",
+      "brief":"在 EDGE 启动 BGP 65000，使用 198.51.100.1 作为 Router ID，分别与 WEST 和 EAST 建邻。IPv4 单播地址族发布本地 /32，两侧出方向都使用 LOCAL，入方向分别绑定 WEST-IN 与 EAST-IN。",
+      "why":"邻居建立后应各收到两个业务前缀。只绑定出口过滤不会影响企业侧的主动选路。",
+      "hints":["以 EDGE 的路由接收方向区分 import 和 export。","先核实两侧 ASN，再查 display bgp peer 的 State 和 PrefRcv。新建邻居可能需要等约一分钟。"],
+      "apply":{"EDGE":["system-view","bgp 65000","router-id 198.51.100.1","peer 10.1.12.1 as-number 65101","peer 10.1.23.2 as-number 65102","ipv4-family unicast","network 198.51.100.1 255.255.255.255","peer 10.1.12.1 ip-prefix LOCAL export","peer 10.1.23.2 ip-prefix LOCAL export","peer 10.1.12.1 route-policy WEST-IN import","peer 10.1.23.2 route-policy EAST-IN import","return"]},
+      "check":[
+        {"dev":"EDGE","cmd":"display current-configuration configuration bgp","expect":["peer 10.1.12.1 ip-prefix LOCAL export","peer 10.1.23.2 ip-prefix LOCAL export","peer 10.1.12.1 route-policy WEST-IN import","peer 10.1.23.2 route-policy EAST-IN import"]},
+        {"dev":"EDGE","cmd":"display bgp peer","expect":["10.1.12.1 4 65101","Established 2"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"EDGE","cmd":"display bgp peer","expect":["10.1.23.2 4 65102","Established 2"],"same_line":true,"attempts":6,"retry_wait":12}
+      ]
+    },
+    {
+      "id":"s6","title":"核对主路径与备选路径",
+      "brief":"两条业务路由都应保留两条路径。确认 A 优选 10.1.12.1，B 优选 10.1.23.2，且各自主路径的 Local_Pref 为 200。检查优选路由已经进入 IP 路由表。",
+      "why":"只看汇总表中有没有前缀，无法判断策略有没有选中正确下一跳，也看不出备用路径是否仍在。",
+      "hints":["逐个目的核对 Paths、From 和最优标记。","对照 display bgp routing-table 和 display ip routing-table protocol bgp。"],
+      "apply":{"EDGE":["display bgp routing-table","display bgp routing-table 203.0.113.10","display bgp routing-table 203.0.113.20","display ip routing-table protocol bgp"]},
+      "check":[
+        {"dev":"EDGE","cmd":"display bgp routing-table 203.0.113.10","expect":["Paths: 2 available, 1 best, 1 select","From: 10.1.12.1","From: 10.1.23.2","not preferred for Local_Pref"],"attempts":5},
+        {"dev":"EDGE","cmd":"display bgp routing-table 203.0.113.20","expect":["Paths: 2 available, 1 best, 1 select","From: 10.1.12.1","From: 10.1.23.2","not preferred for Local_Pref"],"attempts":5},
+        {"dev":"EDGE","cmd":"display bgp routing-table","expect":["*> 203.0.113.10/32 10.1.12.1","200 0 65101i"],"same_line":true},
+        {"dev":"EDGE","cmd":"display bgp routing-table","expect":["*> 203.0.113.20/32 10.1.23.2","200 0 65102i"],"same_line":true},
+        {"dev":"EDGE","cmd":"display ip routing-table protocol bgp","expect":["203.0.113.10/32 EBGP","10.1.12.1 GigabitEthernet0/0/0"],"same_line":true},
+        {"dev":"EDGE","cmd":"display ip routing-table protocol bgp","expect":["203.0.113.20/32 EBGP","10.1.23.2 GigabitEthernet0/0/1"],"same_line":true}
+      ]
+    },
+    {
+      "id":"s7","title":"验证出口过滤与回程",
+      "brief":"分别查 EDGE 对两台上游的通告，每个方向只允许一条 198.51.100.1/32。核对 WEST 和 EAST 均已安装到这个地址的回程路由，并从 EDGE 的环回地址测试 A、B。",
+      "why":"正确的出方向策略应同时满足本地可达和禁止转发两个上游的业务前缀。",
+      "hints":["核对两侧实际发出的路由数量。","display bgp routing-table peer 邻居地址 advertised-routes，再以 198.51.100.1 为源 ping。"],
+      "apply":{"EDGE":["display bgp routing-table peer 10.1.12.1 advertised-routes","display bgp routing-table peer 10.1.23.2 advertised-routes","ping -a 198.51.100.1 -c 3 203.0.113.10","ping -a 198.51.100.1 -c 3 203.0.113.20"],"WEST":["display ip routing-table 198.51.100.1"],"EAST":["display ip routing-table 198.51.100.1"]},
+      "check":[
+        {"dev":"EDGE","cmd":"display bgp routing-table peer 10.1.12.1 advertised-routes","expect":["Total Number of Routes: 1","*> 198.51.100.1/32 10.1.12.2"],"absent":["203.0.113.10/32","203.0.113.20/32"],"attempts":4},
+        {"dev":"EDGE","cmd":"display bgp routing-table peer 10.1.23.2 advertised-routes","expect":["Total Number of Routes: 1","*> 198.51.100.1/32 10.1.23.1"],"absent":["203.0.113.10/32","203.0.113.20/32"],"attempts":4},
+        {"dev":"WEST","cmd":"display ip routing-table 198.51.100.1","expect":["198.51.100.1/32 EBGP","10.1.12.2"],"same_line":true},
+        {"dev":"EAST","cmd":"display ip routing-table 198.51.100.1","expect":["198.51.100.1/32 EBGP","10.1.23.1"],"same_line":true},
+        {"dev":"EDGE","cmd":"ping -a 198.51.100.1 -c 3 203.0.113.10","expect":"0.00% packet loss"},
+        {"dev":"EDGE","cmd":"ping -a 198.51.100.1 -c 3 203.0.113.20","expect":"0.00% packet loss"}
+      ]
+    },
+    {
+      "id":"s8","title":"断开西侧并验证接管","transient":true,
+      "brief":"在 EDGE 关闭 GE0/0/0，等待 A 和 B 都改为经 10.1.23.2 转发。两项业务的带源 ping 都应成功。保持西侧关闭，点击「检查」通过后再进行下一步。",
+      "why":"这一步在故障期间取证。恢复链路后交卷会读取本次搭建中记录的结果。",
+      "hints":["只关闭 EDGE 指向 WEST 的物理接口。","在该接口执行 shutdown，确认 A 只剩一条路径，下一跳为 EAST。"],
+      "apply":{"EDGE":["system-view","interface GigabitEthernet0/0/0","shutdown","return"]},
+      "check":[
+        {"dev":"EDGE","cmd":"display ip interface brief","expect":"GigabitEthernet0/0/0 10.1.12.2/30 *down down","attempts":4},
+        {"dev":"EDGE","cmd":"display bgp routing-table 203.0.113.10","expect":["Paths: 1 available, 1 best, 1 select","From: 10.1.23.2"],"absent":["From: 10.1.12.1"],"attempts":6,"retry_wait":5},
+        {"dev":"EDGE","cmd":"display ip routing-table protocol bgp","expect":["203.0.113.10/32 EBGP","10.1.23.2 GigabitEthernet0/0/1"],"same_line":true,"attempts":4},
+        {"dev":"EDGE","cmd":"display ip routing-table protocol bgp","expect":["203.0.113.20/32 EBGP","10.1.23.2 GigabitEthernet0/0/1"],"same_line":true},
+        {"dev":"EDGE","cmd":"ping -a 198.51.100.1 -c 3 203.0.113.10","expect":"0.00% packet loss"},
+        {"dev":"EDGE","cmd":"ping -a 198.51.100.1 -c 3 203.0.113.20","expect":"0.00% packet loss"}
+      ]
+    },
+    {
+      "id":"s9","title":"恢复西侧并验收回切",
+      "brief":"重新启用 EDGE 的 GE0/0/0，等待 WEST 邻居恢复并重新收到两条前缀。确认 A 回切西侧、B 保持东侧，使用本地环回地址再次验证两项业务。",
+      "why":"切换和恢复分别检查。交卷还会复查两条备选路径、出口过滤和回程路由。",
+      "hints":["恢复原有接口即可，无需修改策略。","执行 undo shutdown 后等待 BGP 重新协商，检查最优路由和 IP 路由表。"],
+      "apply":{"EDGE":["system-view","interface GigabitEthernet0/0/0","undo shutdown","return"]},
+      "check":[
+        {"dev":"EDGE","cmd":"display bgp peer","expect":["10.1.12.1 4 65101","Established 2"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"EDGE","cmd":"display ip routing-table protocol bgp","expect":["203.0.113.10/32 EBGP","10.1.12.1 GigabitEthernet0/0/0"],"same_line":true,"attempts":5},
+        {"dev":"EDGE","cmd":"display ip routing-table protocol bgp","expect":["203.0.113.20/32 EBGP","10.1.23.2 GigabitEthernet0/0/1"],"same_line":true},
+        {"dev":"EDGE","cmd":"ping -a 198.51.100.1 -c 3 203.0.113.10","expect":"0.00% packet loss"},
+        {"dev":"EDGE","cmd":"ping -a 198.51.100.1 -c 3 203.0.113.20","expect":"0.00% packet loss"}
+      ]
+    }
+  ]
+}

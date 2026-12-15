@@ -20,7 +20,7 @@ ROUTE_POLICY_RE = re.compile(r"^route-policy\s+(\S+)\s+(?:permit|deny)\s+node\s+
 VIEW_PATTERNS = (
     (re.compile(r"^isis(?:\s+\d+)?$", re.I), lambda m: m.group(0).lower()),
     (re.compile(r"^rip(?:\s+\d+)?$", re.I), lambda m: m.group(0).lower()),
-    (re.compile(r"^ipv4-family(?:\s+\S+)?$", re.I), lambda m: m.group(0).lower()),
+    (re.compile(r"^ipv4-family(?:\s+(?:vpn-instance\s+)?\S+)?$", re.I), lambda m: m.group(0).lower()),
     (re.compile(r"^ip\s+vpn-instance\s+(\S+)$", re.I), lambda m: "ip vpn-instance " + m.group(1).lower()),
     (re.compile(r"^user-interface\s+(.+)$", re.I), lambda m: "user-interface " + m.group(1).lower()),
     (re.compile(r"^aaa$", re.I), lambda m: "aaa"),
@@ -115,6 +115,19 @@ def _label_for(path):
 
 def _add_leaf(groups, path, command):
     item = groups.setdefault(path, {"lines": [], "negations": [], "label": _label_for(path)})
+    # VRP omits the natural mask when displaying a classful IPv4 BGP network.
+    if path and path[0].startswith("bgp ") and command.lower().startswith("network "):
+        parts = command.split()
+        try:
+            addr = ipaddress.IPv4Address(parts[1])
+            first = addr.packed[0]
+            prefix = 8 if first < 128 else 16 if first < 192 else 24
+            if len(parts) == 2 and 0 < first < 224:
+                command = f"network {addr} {ipaddress.IPv4Network((addr, prefix)).netmask}"
+            elif len(parts) == 3 and parts[2].isdigit():
+                command = f"network {addr} {ipaddress.IPv4Network((addr, int(parts[2]))).netmask}"
+        except (ValueError, IndexError):
+            pass
     item["lines"].append(normalize_line(command))
 
 
@@ -201,14 +214,14 @@ def parse_config(text):
         low = stripped.lower()
         if any(low.startswith(prefix) for prefix in IGNORE_ACTUAL_PREFIXES):
             continue
-        if stripped == "#":
-            path, stack = [], []
-            continue
         indent = len(raw) - len(raw.lstrip(" "))
         while stack and indent <= stack[-1][0]:
             stack.pop()
             if path:
                 path.pop()
+        # VRP separates BGP address families with an indented # inside the AS.
+        if stripped == "#":
+            continue
         view = _view_for(stripped, path)
         if view:
             key, extra = view

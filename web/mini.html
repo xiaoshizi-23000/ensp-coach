@@ -90,12 +90,12 @@ async function boot() {
   const sel = $("#labPick");
   sel.innerHTML = "";
   S.labs.forEach((l) => {
-    const o = document.createElement("option");
-    o.value = l.id; o.textContent = l.title;
-    sel.appendChild(o);
+    sel.add(new Option(l.title, l.id));
+    if (l.modes?.timed) sel.add(new Option(l.title + " · 模拟考", l.modes.timed));
+    if (l.modes?.troubleshoot) sel.add(new Option(l.title + " · 故障排查", l.modes.troubleshoot));
   });
   const want = localStorage.getItem("lab");
-  await openLab(S.labs.some((l) => l.id === want) ? want : (S.labs[0] && S.labs[0].id));
+  await openLab([...sel.options].some(o => o.value === want) ? want : S.labs[0]?.id);
   sel.onchange = () => openLab(sel.value);
 }
 
@@ -112,6 +112,11 @@ async function openLab(id) {
   $("#labPick").value = id;
   $("#labTitle").textContent = S.lab.title;
   $("#labSub").textContent = S.lab.subtitle;
+  const timed = S.lab.mode === "timed";
+  $("#btnHint").hidden = timed;
+  $("#btnGrade").hidden = timed;
+  $("#btnCheck").disabled = timed;
+  if (timed) $("#tip").textContent = "请在主界面的模拟考答题卡中检查和交卷。";
   const cur = S.lab.steps.find((s) => !S.done.includes(s.id)) || S.lab.steps[0];
   show(cur.id);
   renderDots();
@@ -138,14 +143,14 @@ function show(id) {
   $("#stTitle").textContent = s.title;
   $("#stBrief").textContent = s.brief;
   $("#stWhy").textContent = s.why || "";
-  $("#stWhy").classList.remove("hidden");
+  $("#stWhy").classList.toggle("hidden", !s.why);
   $("#hint").classList.add("hidden");
   $("#out").innerHTML = "";
   renderDots();
 }
 
 async function check() {
-  if (!S.lab || !S.step) return;
+  if (!S.lab || !S.step || S.lab.mode === "timed") return;
   $("#btnCheck").disabled = true;
   const r = await api(`/api/lab/${S.lab.id}/step/${S.step.id}/check`, {});
   $("#btnCheck").disabled = false;
@@ -203,7 +208,7 @@ boot();
 setInterval(async () => {
   const want = localStorage.getItem("lab");
   if (want && S.lab && want !== S.lab.id) openLab(want);
-  if (!S.lab) return;
+  if (!S.lab || S.lab.mode === "timed") return;
   try {
     const st = await api(`/api/lab/${S.lab.id}/status`);
     const tip = $("#tip");

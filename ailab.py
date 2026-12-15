@@ -3,13 +3,13 @@ import re
 import uuid
 
 import ai
-from ensp_kit import MODELS, port_index
+from studio import MAX_DEVICES, sanitize_checks, validate_topology
 
 SYSTEM = "你是华为 eNSP 实验设计师。你只输出一个 JSON 对象，不要解释，不要 markdown 代码围栏。"
 
 PORTS = {
     "AR1220": "GE0/0/0、GE0/0/1、Ethernet0/0/0 ~ Ethernet0/0/7",
-    "AR2220": "GE0/0/0 ~ GE0/0/2、Serial0/0/0 ~ Serial0/0/1",
+    "AR2220": "GE0/0/0 ~ GE0/0/2",
     "S5700": "GE0/0/1 ~ GE0/0/24（注意从 1 开始，没有 GE0/0/0）",
     "S3700": "Ethernet0/0/1 ~ Ethernet0/0/22、GE0/0/1 ~ GE0/0/2",
     "PC": "GE0/0/0",
@@ -18,7 +18,7 @@ PORTS = {
 SCHEMA = """{
   "title": "实验名，12 字以内",
   "subtitle": "一句话说清练什么",
-  "level": "入门 或 进阶",
+  "level": "入门、进阶 或 HCIE",
   "minutes": 25,
   "tags": ["VLAN", "Trunk"],
   "intro": "两句话，说清这个实验最终要他做到什么",
@@ -97,6 +97,13 @@ EXAMPLE = """{
 
 def build_prompt(brief):
     ports = "\n".join(f"- {m}：{p}" for m, p in PORTS.items())
+    expert = bool(re.search(r"HCIE", brief, re.I))
+    scope = ("按 HCIE-Datacom 专项设计，level 填 HCIE。使用 3 到 8 台设备、6 到 12 个步骤。"
+             "每一步完成一个可验收的网络目标，写明接口、前缀、策略方向及预期路径。"
+             "用真实运行表项和带源 ping 验收。检查指定邻居或最优路由时，expect 用同一行的多个字段组成数组，"
+             "并设 same_line 为 true。隔离检查须先用 expect 识别有效表和必需路由，再用 absent 数组排除不应出现的前缀。"
+             "协议收敛可设 attempts 为 6、retry_wait 为 10。所有检查要能在最终状态复查。"
+             if expert else "设备 2 到 6 台，步骤 6 到 10 步。每一步只做一件事，改主机名、配置接口地址、划分 VLAN 等基础操作分别完成。")
     return f"""按下面这句话设计一个华为 eNSP 实验，产出实验包 JSON。
 
 【学员的原话】
@@ -110,15 +117,14 @@ def build_prompt(brief):
 只有这五种，不要编别的型号。
 
 【学员是谁】
-不是学生，是在岗的网络工程师，或者在备考华为认证（HCIA/HCIP-Datacom）的人。
+学员是在岗网络工程师或华为 HCIA、HCIP、HCIE-Datacom 备考者。
 所以：命令要符合工程习惯，接口要写 description，设备名按机房命名规范（如 SW-CORE-01 太长了就用 SW1/AR1）；
 原理一句带过，重点讲"现场为什么这么做"；不要用教科书腔。
 
 【硬规则】
-1. 设备 2 到 6 台，步骤 6 到 10 步。每一步只做一件事，小步走：改主机名、配一个接口地址、划一个 VLAN 这种基础动作各自单独一步，不要一步塞进三件事。
-   目标是给基础一般的人做，他每做完一步都应该能看到明确的结果。
+1. {scope}
 2. 步骤必须递进：配置基础 → 单项功能 → 联调 → 验证。前面的步骤是后面步骤的前提。
-3. check.expect 必须是设备回显里能原样出现的字符串。ping 成功写 "0.00% packet loss"，OSPF 邻居起来写 "Full"，改名写 "sysname AR1" 这种。不要写解释性文字。
+3. check.expect 为设备回显中的原文字符串，也可用字符串数组表示必须全部出现。ping 成功写 "0.00% packet loss"，改名写 "sysname AR1"。不要写解释性文字。
 4. apply 里每条都是单行命令，按顺序敲就能生效，最后一条用 return 回用户视图。
 5. 主机名、接口名要和 devices 里的名字完全一致。交换机接口从 GE0/0/1 起，路由器从 GE0/0/0 起。
 6. PC 不带命令行，所以 check 不要落在 PC 上，验证要从路由器或交换机发起 ping。
@@ -143,7 +149,7 @@ def strip_fence(s):
     return s
 
 
-def validate(lab):
+def validate(lab, *, generated=False):
     e = []
     if not isinstance(lab, dict):
         return None, ["顶层不是 JSON 对象"]
@@ -154,42 +160,17 @@ def validate(lab):
         return None, e
 
     devs = lab["devices"]
-    if not isinstance(devs, list) or not (2 <= len(devs) <= 8):
-        return None, ["devices 必须是 2 到 8 台设备的数组"]
-    names = set()
-    for d in devs:
-        if not isinstance(d, dict) or "name" not in d or "model" not in d:
-            e.append("有设备缺 name 或 model")
-            continue
-        if d["model"] not in MODELS:
-            e.append(f"不支持的型号 {d['model']}")
-        if d["name"] in names:
-            e.append(f"设备名重复：{d['name']}")
-        names.add(d["name"])
-        if d["model"] == "PC":
-            for k in ("ip", "mask", "gateway"):
-                if not d.get(k):
-                    e.append(f"PC {d['name']} 缺 {k}")
-
+    max_devices = MAX_DEVICES if not generated and lab.get("level") == "HCIE" else 8
+    if not isinstance(devs, list) or not (2 <= len(devs) <= max_devices):
+        return None, [f"devices 必须是 2 到 {max_devices} 台设备的数组"]
     links = lab.get("links") or []
     if not isinstance(links, list) or not links:
-        e.append("至少要有一条链路")
-        links = []
-    for l in links:
-        if not isinstance(l, dict):
-            e.append(f"链路 {l!r} 不是对象，要写成 a/aPort/b/bPort")
-            continue
-        for side in ("a", "b"):
-            if l.get(side) not in names:
-                e.append(f"链路引用了不存在的设备 {l.get(side)}")
-        for side, port in (("a", "aPort"), ("b", "bPort")):
-            dev = next((d for d in devs if d.get("name") == l.get(side)), None)
-            if not dev:
-                continue
-            try:
-                port_index(dev["model"], l.get(port, ""))
-            except Exception as ex:
-                e.append(f"{dev['name']} 的接口 {l.get(port)} 不可用：{ex}")
+        return None, ["至少要有一条链路"]
+    devices, links, errors = validate_topology(devs, links)
+    if errors:
+        return None, errors[:10]
+    lab["devices"], lab["links"] = devices, links
+    names = {d["name"] for d in devices}
 
     steps = lab.get("steps")
     lo, hi = (1, 6) if lab.get("mode") == "troubleshoot" else (4, 12)
@@ -211,13 +192,12 @@ def validate(lab):
         if not isinstance(ck, list) or not ck:
             e.append(f"第 {i+1} 步缺 check")
         else:
-            for c in ck:
-                if c.get("dev") not in names:
-                    e.append(f"第 {i+1} 步 check 的设备 {c.get('dev')} 不存在")
-                if not c.get("cmd"):
-                    e.append(f"第 {i+1} 步 check 缺 cmd")
-                if "expect" not in c and "expect_any" not in c:
-                    e.append(f"第 {i+1} 步 check 缺 expect")
+            try:
+                s["check"] = sanitize_checks(ck, names)
+                if "keep" in s:
+                    s["keep"] = sanitize_checks(s["keep"], names)
+            except ValueError as exc:
+                e.append(f"第 {i+1} 步检查点无效：{exc}")
         ap = s.get("apply")
         if ap is not None:
             if not isinstance(ap, dict):
@@ -235,6 +215,7 @@ def finalize(lab):
     lab = dict(lab)
     lab["id"] = "ai-" + uuid.uuid4().hex[:6]
     lab["source"] = "ai"
+    lab.pop("verified", None)
     lab["intro"] = lab.get("intro", "")
     lab["tags"] = lab.get("tags", [])
     lab["txttips"] = lab.get("txttips", [])
@@ -284,8 +265,10 @@ def generate(brief):
                      {"role": "user", "content": f"这不是合法 JSON：{ex}。重新输出完整 JSON，不要别的文字。"}]
             errors = ["输出的不是合法 JSON"]
             continue
-        lab, errs = validate(lab)
+        lab, errs = validate(lab, generated=True)
         if not errs:
+            if re.search(r"HCIE", brief, re.I):
+                lab["level"] = "HCIE"
             return {"ok": True, "lab": finalize(lab)}
         errors = errs
         msgs += [{"role": "assistant", "content": content},

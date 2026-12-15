@@ -48,6 +48,33 @@ class TopologyTests(unittest.TestCase):
 
 
 class SnapshotCommandTests(unittest.TestCase):
+    def test_replay_keeps_interface_mpls_and_nested_bgp_families_in_view(self):
+        config = """mpls lsr-id 10.255.0.1
+mpls
+#
+mpls ldp
+#
+interface GigabitEthernet0/0/0
+ mpls
+ mpls ldp
+#
+bgp 65000
+ peer 10.255.0.3 as-number 65000
+ #
+ ipv4-family vpnv4
+  peer 10.255.0.3 enable
+ #
+ ipv4-family vpn-instance BLUE
+  import-route static
+#
+"""
+        replay = "\n".join(studio.config_commands(config))
+        self.assertIn("interface GigabitEthernet0/0/0\nmpls\nmpls ldp\nquit", replay)
+        self.assertIn("peer 10.255.0.3 as-number 65000\nipv4-family vpnv4", replay)
+        self.assertIn("peer 10.255.0.3 enable\nquit\nipv4-family vpn-instance BLUE", replay)
+        self.assertEqual(studio.verify_snapshot_config(config, config), [])
+        self.assertIn("import-route static", studio.verify_snapshot_config(config, config.replace("BLUE", "RED")))
+
     CONFIG = """display current-configuration
 #
 sysname R1

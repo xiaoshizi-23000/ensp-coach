@@ -7,6 +7,33 @@ class ConfigDiffTests(unittest.TestCase):
     def check(self, apply, actual):
         return compare_config(build_expected(apply), parse_config(actual))
 
+    def test_bgp_vpn_import_is_scoped_to_as_and_instance(self):
+        config = """bgp 65000
+ peer 10.255.0.3 as-number 65000
+ #
+ ipv4-family vpnv4
+  peer 10.255.0.3 enable
+ #
+ ipv4-family vpn-instance BLUE
+  import-route static
+#
+ospf 1
+ import-route static
+"""
+        commands = ["bgp 65000", "ipv4-family vpn-instance BLUE", "import-route static"]
+        self.assertEqual(self.check(commands, config)["hit"], 1)
+        for wrong in (config.replace("BLUE", "RED"), config.replace("bgp 65000", "bgp 65100"),
+                      config.replace("ipv4-family vpn-instance BLUE", "ipv4-family unicast")):
+            self.assertEqual(self.check(commands, wrong)["hit"], 0)
+
+    def test_bgp_natural_network_mask_only_matches_the_right_prefix(self):
+        config = "bgp 65101\n ipv4-family unicast\n  network 192.168.30.0\n#"
+        for mask in ("24", "255.255.255.0", "25"):
+            plan = ["bgp 65101", "ipv4-family unicast", "network 192.168.30.0 " + mask]
+            self.assertEqual(self.check(plan, config)["hit"], int(mask != "25"))
+        self.assertEqual(self.check(["ospf 1", "area 0", "network 192.168.30.0 0.0.0.255"],
+                                    "ospf 1\n area 0\n  network 192.168.30.0")["hit"], 0)
+
     def test_ospf_area_uses_nested_view(self):
         result = self.check(
             ["system-view", "ospf 1", "area 0", "network 10.0.12.0 0.0.0.255", "quit", "quit"],

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>网络实验陪练</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="network.css">
 </head>
 <body>
 <div class="app">
@@ -27,6 +28,10 @@
       <span class="caret">▾</span>
     </div>
     <button id="btnGen" class="gen-btn">＋ 用一句话生成实验</button>
+    <div class="lab-scope" role="group" aria-label="筛选实验">
+      <button id="labsAll" aria-pressed="true" aria-controls="labList">全部</button>
+      <button id="labsHcie" aria-pressed="false" aria-controls="labList">HCIE 专项</button>
+    </div>
     <div id="labList" class="lab-list scroll-box"></div>
 
     <div class="sec">步骤</div>
@@ -54,7 +59,7 @@
         <button id="aiCompact" class="btn ghost" aria-haspopup="dialog">实验助教设置</button>
         <button id="btnGrade" class="btn">交卷</button>
         <button id="btnKB" class="btn ghost" title="查底层原理（Ctrl+K）">原理</button>
-        <button id="btnCourse" class="btn ghost" title="按考纲排好的十站路线">路线</button>
+        <button id="btnCourse" class="btn ghost" title="HCIA、HCIP 与 HCIE-Datacom 训练路线">路线</button>
         <button id="btnHelp" class="btn ghost" title="使用手册">帮助</button>
         <button id="btnFloat" class="btn ghost" title="开一个贴边小窗，钉在 eNSP 旁边">小窗</button>
         <button id="btnTheme" class="btn ghost theme-btn" title="切换主题：苹果 / 华为">
@@ -67,7 +72,78 @@
 
     <div class="bar"><i id="bar"></i></div>
 
-    <div id="devices" class="devices"></div>
+    <section class="training hidden" id="training" aria-label="综合实战">
+      <div class="training-head">
+        <div class="mode-switch" role="group" aria-label="训练模式" id="modeSwitch">
+          <button data-mode="practice">分步练习</button>
+          <button data-mode="timed">限时模拟考</button>
+          <button data-mode="troubleshoot">故障排查</button>
+        </div>
+        <span id="trainingScore"></span>
+        <span class="exam-time" id="examTime" role="timer"></span>
+        <button class="btn primary hidden" id="beginAttempt">开始考试</button>
+        <button class="btn hidden" id="setupFault">布置故障</button>
+      </div>
+      <div class="training-note" id="trainingNote"></div>
+      <details id="compactExam"><summary>模拟考答题卡</summary></details>
+    </section>
+
+    <section class="network-panel hidden" id="networkPanel" aria-label="拓扑工作台">
+      <div class="network-heading">
+        <div class="map-switch">
+          <button id="mapView" aria-pressed="true">网络拓扑</button>
+          <button id="listView" aria-pressed="false">设备列表</button>
+        </div>
+        <span class="network-count" id="networkCount"></span>
+        <button type="button" class="net-tool" id="networkMonitor" aria-expanded="false" aria-controls="monitorBar">监测</button>
+        <button type="button" class="net-tool" id="networkRefresh" title="刷新控制台状态">刷新</button>
+        <button type="button" class="net-tool" id="networkExpand" aria-pressed="false">展开</button>
+      </div>
+      <div id="monitorBar" class="monitor-bar hidden">
+        <div class="monitor-actions">
+          <button class="net-tool" id="sampleAll">采集全图</button>
+          <button class="net-tool" id="watchAll" aria-pressed="false">自动 · 15 秒</button>
+          <span id="sampleStatus" role="status"></span>
+          <button class="net-tool" id="clearSamples">清除读数</button>
+        </div>
+        <div class="monitor-counts" id="sampleCounts"></div>
+        <details id="sampleChanges" hidden>
+          <summary></summary>
+          <div id="sampleEvents"></div>
+        </details>
+      </div>
+      <div id="mapContent">
+        <div id="mapTools" class="map-tools">
+          <button id="mapPath" class="net-tool" aria-pressed="false">查路径</button>
+          <button id="mapPorts" class="net-tool" aria-pressed="false" title="从左到右或从上到下显示两端接口，点连线看全名">端口</button>
+          <button id="mapNotes" class="net-tool" aria-pressed="false">标注</button>
+          <button id="mapExport" class="net-tool" title="导出完整矢量图">导出 SVG</button>
+          <span class="network-space"></span>
+          <button id="mapOut" class="net-tool" aria-label="缩小拓扑">−</button>
+          <button id="mapFit" class="net-tool" title="适应窗口">适应</button>
+          <button id="mapIn" class="net-tool" aria-label="放大拓扑">＋</button>
+        </div>
+        <div id="pathPicker" class="path-picker hidden">
+          <select id="pathFrom" aria-label="路径起点"></select><span>→</span>
+          <select id="pathTo" aria-label="路径终点"></select>
+          <button class="net-tool" id="pathSwap">交换</button>
+          <button class="net-tool" id="pathReset">清除</button>
+          <button class="net-tool" id="pathAvoid" aria-pressed="false">避开已测异常</button>
+          <span>按有线接线计算最少跳数，实际转发还受 VLAN、路由和策略影响。</span>
+        </div>
+        <div id="pathPlayback" class="path-playback hidden">
+          <button class="net-tool" id="pathPlay">逐跳演示</button>
+          <button class="net-tool" id="pathPrev" aria-label="上一跳">‹</button>
+          <button class="net-tool" id="pathNext" aria-label="下一跳">›</button>
+          <span id="pathCurrent"></span>
+          <button class="net-tool" id="pathSample">采集沿途接口</button>
+          <button class="net-tool" id="pathCompare">双屏对照</button>
+        </div>
+        <div id="labMap" class="network-canvas"></div>
+      </div>
+      <div id="devices" class="devices hidden"></div>
+      <div id="networkDetail" class="network-detail" aria-live="polite"></div>
+    </section>
     <div id="devbar" class="devbar">
       <button id="btnTopology" class="mini">拓扑编辑</button>
       <button id="btnTerminal" class="mini">Web 终端</button>
@@ -110,6 +186,12 @@
   </main>
 
   <aside class="ai">
+    <div class="exam-guide hidden" id="examGuide">
+      <h2>模拟考答题卡</h2>
+      <p>每步以截止前最后一次完成的检查为准。点击题目可以返回该步。</p>
+      <div id="examSheet"></div>
+      <p id="examSummary" aria-live="polite"></p>
+    </div>
     <button class="ai-head" id="aiHead" title="设置服务商、Key、隐私和云端 AI 开关" aria-haspopup="dialog">
       <span class="dot" id="aiDot"></span>
       <span class="ai-info">
@@ -221,6 +303,8 @@
         <button data-b="一台三层交换机和两台接入交换机，划三个 VLAN，用 OSPF 让 VLAN 间互通">VLAN + OSPF</button>
         <button data-b="用 ACL 禁止 192.168.10.0/24 访问服务器 192.168.20.100，其他流量放行">ACL 控制</button>
         <button data-b="两台路由器做 NAT，内网 PC 用 easy-ip 出公网，再验证内网地址被转换">NAT 出网</button>
+        <button data-b="HCIE-Datacom，三台 AR2220 做双出口 BGP 路由策略。按两个业务前缀设置不同的主出口，验证每条最优路由的下一跳和备份路径。">HCIE 双出口</button>
+        <button data-b="HCIE-Datacom，5 台 AR2220 搭建 CE-PE-P-PE-CE 的 MPLS L3VPN。验证 LDP、VPNv4、RT 导入、双向带源 ping 和 P 公网表隔离。">HCIE L3VPN</button>
       </div>
       <div class="modal-actions">
         <button id="genGo" class="btn primary">生成实验</button>
@@ -310,6 +394,8 @@
 </div>
 
 <script src="client.js"></script>
+<script src="topology.js"></script>
+<script src="network.js"></script>
 <script src="studio.js"></script>
 <script src="app.js"></script>
 </body>

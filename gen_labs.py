@@ -11,7 +11,7 @@ LABS = os.path.join(BASE, "labs")
 
 TASKS = [
     ("vlanif-route", "三层交换机用 Vlanif 做 VLAN 间路由，两台接入交换机各划 VLAN 10 和 VLAN 20，PC 分属两个 VLAN，最后互 ping 通"),
-    ("rstp", "三台交换机连成三角环网跑 RSTP，把 SW2 设成根桥，然后看端口角色是不是 ROOT 和 ALTERNATE"),
+    ("rstp", "S5700 三角环网运行 RSTP，SW2 设置 root primary，SW1、SW3 优先级分别为 4096、8192。核实 SW2 两个指定口 DESI、SW1 和 SW3 各一个 ROOT 口、SW3 一个 ALTE/DISCARDING 口"),
     ("link-agg", "两台交换机之间拉两条链路做 Eth-Trunk 手工模式，加成员口，验证成员口是 Selected、带宽叠加到 2G"),
     ("static-float", "两台路由器之间走主备两条路径，主用静态路由默认优先级，备用那条改 preference 80，主链路断开后备份自动生效"),
     ("ospf-multiarea", "三台路由器跑 OSPF，AR1 和 AR2 在 area 0，AR3 挂 area 1，看 AR3 能不能学到 area 0 的路由"),
@@ -25,9 +25,11 @@ TASKS = [
     ("static-route", "两台路由器直连，配接口地址和静态路由，验证路由表和跨网段互通"),
     ("ospf-single", "三台路由器串成一条线跑单区域 OSPF，验证邻居 Full 和路由学习"),
     ("vlan-cross", "两台交换机跨交换机 VLAN 互通，接 PC，划 VLAN 10，Trunk 放行，验证跨交换机同 VLAN 能通"),
-    ("mpls-ldp", "两台路由器直连开启 MPLS 和 LDP，验证 LDP 会话建立、LSP 标签转发表生成"),
+    ("mpls-ldp", "HCIE-Datacom，两台 AR2220 直连，用 OSPF 发布环回地址，再配置 LSR ID、全局和接口的 MPLS 与 LDP，检查会话、远端 FEC 与隐式空标签"),
     ("ipv6-dual", "两台路由器跑双栈，IPv4 用 OSPF、IPv6 用 OSPFv3，验证两个协议族都互通"),
-    ("bgp-rr", "三台路由器跑 IBGP，先全互联再改成 R2 做路由反射器，验证客户端路由被反射"),
+    ("bgp-rr", "HCIE-Datacom，三台 AR2220 用 OSPF 打通环回地址，R1 和 R3 只与 R2 建 IBGP，分别发布业务前缀，由 R2 反射，检查 Originator、Cluster List 与双向连通性"),
+    ("hcie-bgp-policy", "HCIE-Datacom，三台 AR2220 做双出口 EBGP，按前缀设置 Local_Pref，保留备选路径，限制出口通告并验证切换和回切"),
+    ("hcie-l3vpn", "HCIE-Datacom，五台 AR2220 做 MPLS L3VPN，检查 OSPF、LDP、VPNv4、RD 与 RT、标签、跨站点通信和 P 公网路由隔离"),
 ]
 
 

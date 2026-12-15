@@ -7,9 +7,7 @@
     return node;
   };
   const api = (path, body) => window.enspJSON(path, body);
-  const esc = (value) => String(value == null ? "" : value).replace(/[&<>"]/g, (ch) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"
-  }[ch]));
+  const T = window.Topology;
 
   function notify(message) {
     if (typeof window.toast === "function") window.toast(message);
@@ -39,7 +37,7 @@
     box.innerHTML = html;
     document.body.appendChild(box);
     box.addEventListener("click", (event) => {
-      if (event.target === box) box.classList.add("hidden");
+      if (event.target === box) box.querySelector("[data-close]").click();
     });
     box.querySelectorAll("[data-close]").forEach((button) => {
       button.onclick = () => box.classList.add("hidden");
@@ -63,7 +61,8 @@
     modal: null, models: null, modelsPromise: null,
     devices: [], links: [], txttips: [], selected: -1, linkFrom: null, linking: false,
     title: "", subtitle: "", copyOnly: true, existingId: "", busy: false,
-    stageW: 1200, stageH: 700
+    canvas: null, maxDevices: 32, maxLinks: 64, selectedLink: -1,
+    history: [], cursor: -1, revision: 0, timer: null, initial: '', loadSeq: 0
   };
 
   function loadModels() {
@@ -72,6 +71,8 @@
       topo.modelsPromise = api("/api/topology/capabilities").then((result) => {
         if (!result.ok) throw new Error(result.error || "读取设备型号失败");
         topo.models = result.models || [];
+        topo.maxDevices = result.maxDevices || 32;
+        topo.maxLinks = result.maxLinks || 64;
         return topo.models;
       }).catch((err) => {
         topo.modelsPromise = null;
@@ -83,11 +84,6 @@
 
   function modelInfo(model) {
     return (topo.models || []).find((item) => item.model === model) || {};
-  }
-
-  function coordinate(value, fallback) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
   }
 
   function defaultName(model) {
@@ -107,12 +103,14 @@
       <div class="modal-box studio-box topo-box">
         <div class="studio-head">
           <div class="studio-title">
-            <h3>拓扑编辑器</h3>
-            <p>拖拽设备、连接接口，保存后由 eNSP 后端生成拓扑。端口会自动分配。</p>
+            <h3>拓扑设计</h3>
+            <p>拖动设备调整位置，点击连线选择两端的接口。</p>
           </div>
           <div class="studio-head-actions">
-            <button id="topoNew" class="btn ghost">清空新建</button>
-            <button class="x" data-close>×</button>
+            <button id="topoUndo" class="btn ghost" title="Ctrl+Z">撤销</button>
+            <button id="topoRedo" class="btn ghost" title="Ctrl+Shift+Z">重做</button>
+            <button id="topoNew" class="btn ghost">新建设计</button>
+            <button class="x" aria-label="关闭拓扑设计" data-close>×</button>
           </div>
         </div>
         <div class="topo-meta">
@@ -121,52 +119,115 @@
         </div>
         <div class="topo-layout">
           <aside class="topo-panel topo-palette">
-            <div class="studio-label">设备</div>
+            <div class="studio-label">设备库</div>
+            <input id="topoSearch" type="search" placeholder="搜索型号或类型" aria-label="搜索设备型号">
             <div id="topoModels" class="topo-models"></div>
-            <div class="studio-label">操作</div>
-            <button id="topoLinkMode" class="btn">连接两台设备</button>
-            <p class="studio-note">添加后拖动设备调整位置。连接模式下依次点击两台设备；接口由后端自动选取空闲端口。</p>
+            <p class="studio-note">点击或拖入画布添加设备。按住 Alt 拖动可临时关闭吸附。</p>
           </aside>
           <div class="topo-stage-wrap">
             <div class="topo-toolbar">
-              <span>画布</span>
-              <span id="topoCount" class="studio-dim">0 台设备 / 0 条链路</span>
+              <button id="topoLinkMode" class="net-tool">添加连线</button>
+              <button id="topoArrange" class="net-tool">自动布局</button>
+              <button id="topoSnap" class="net-tool" aria-pressed="true">吸附</button>
+              <button id="topoPorts" class="net-tool" aria-pressed="false">端口</button>
+              <button id="topoDownload" class="net-tool">导出 SVG</button>
+              <span class="network-space"></span>
+              <button id="topoZoomOut" class="net-tool" aria-label="缩小设计图">−</button>
+              <button id="topoFit" class="net-tool">适应</button>
+              <button id="topoZoomIn" class="net-tool" aria-label="放大设计图">＋</button>
             </div>
-            <div id="topoStage" class="topo-stage">
-              <svg id="topoLines" class="topo-lines" viewBox="0 0 1200 700" preserveAspectRatio="none"></svg>
-              <div id="topoNodes" class="topo-nodes"></div>
+            <div id="topoStage" class="network-canvas"></div>
+            <div class="topo-foot">
+              <span id="topoCount"></span><span id="topoModeHint"></span>
             </div>
           </div>
           <aside class="topo-panel topo-inspector">
-            <div class="studio-label">属性</div>
+            <div id="topoFindings" aria-live="polite"></div>
+            <div class="studio-label">选中项</div>
             <div id="topoInspector" class="topo-inspector-body"></div>
             <div class="studio-label">链路</div>
             <div id="topoLinks" class="topo-link-list"></div>
           </aside>
         </div>
-        <div id="topoError" class="studio-error hidden"></div>
+        <div id="topoError" class="studio-error hidden" role="alert"></div>
         <div class="studio-actions">
           <span id="topoSaveNote" class="studio-dim"></span>
           <button id="topoSave" class="btn primary">保存沙箱</button>
         </div>
       </div>`);
-    $("#topoNew", topo.modal).onclick = () => resetTopology(null, true);
-    $("#topoLinkMode", topo.modal).onclick = () => {
+    const stage = $("#topoStage");
+    topo.canvas = new T.Canvas(stage, {
+      edit: true, node: chooseTopoNode, edge: selectLink, clear: () => selectDevice(-1),
+      moved: index => { selectDevice(index); commitDesign(); },
+      snap: () => activeTool('topoSnap'),
+      zoom: n => { $("#topoFit").textContent = `适应 · ${n}%`; }
+    });
+    stage.ondragover = e => e.preventDefault();
+    stage.ondrop = e => {
+      e.preventDefault();
+      const model = modelInfo(e.dataTransfer.getData('application/x-coach-model'));
+      if (!model.model) return;
+      const rect = stage.getBoundingClientRect(), c = topo.canvas;
+      addDevice(model, (e.clientX - rect.left - c.dx) / c.zoom - 58, (e.clientY - rect.top - c.dy) / c.zoom - 34);
+    };
+    $("#topoNew").onclick = () => {
+      if (canCloseDesign()) resetTopology(null, true);
+    };
+    $("[data-close]", topo.modal).onclick = () => {
+      if (!canCloseDesign()) return;
+      clearTimeout(topo.timer);
+      topo.revision++;
+      closeModal(topo.modal.id);
+    };
+    $("#topoLinkMode").onclick = () => {
       topo.linking = !topo.linking;
       topo.linkFrom = null;
-      $("#topoLinkMode", topo.modal).classList.toggle("primary", topo.linking);
-      $("#topoLinkMode", topo.modal).textContent = topo.linking ? "退出连接模式" : "连接两台设备";
       renderTopology();
     };
+    $("#topoSearch").oninput = renderTopoPalette;
+    $("#topoZoomIn").onclick = () => topo.canvas.scale(1.25);
+    $("#topoZoomOut").onclick = () => topo.canvas.scale(.8);
+    $("#topoFit").onclick = () => topo.canvas.fit();
+    $("#topoDownload").onclick = () => topo.canvas.download($("#topoTitle").value);
+    $("#topoArrange").onclick = () => inspectDesign(true);
+    for (const id of ['topoSnap', 'topoPorts']) $('#' + id).onclick = () => {
+      $('#' + id).setAttribute('aria-pressed', String(!activeTool(id)));
+      paintDesign();
+    };
+    $("#topoUndo").onclick = () => travel(-1);
+    $("#topoRedo").onclick = () => travel(1);
+    for (const id of ['topoTitle', 'topoSubtitle']) $('#' + id).onchange = commitDesign;
+    document.addEventListener('keydown', e => {
+      if (topo.modal.classList.contains('hidden') || topo.busy || e.isComposing) return;
+      if (e.key === 'Escape') {
+        if (topo.linking) selectDevice(topo.selected);
+        else $('[data-close]', topo.modal).click();
+        return;
+      }
+      if (e.target.matches('input,textarea,select')) return;
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(key)) {
+        e.preventDefault();
+        travel(e.shiftKey || key === 'y' ? 1 : -1);
+      } else if (e.key === 'Delete') {
+        e.preventDefault();
+        $('#topoInspector .studio-danger')?.click();
+      }
+    });
     $("#topoSave", topo.modal).onclick = saveTopology;
     return topo.modal;
   }
 
   function resetTopology(lab, blank) {
-    topo.devices = blank ? [] : JSON.parse(JSON.stringify((lab && lab.devices) || []));
-    topo.links = blank ? [] : JSON.parse(JSON.stringify((lab && lab.links) || []));
-    topo.txttips = blank ? [] : ((lab && lab.txttips) || []);
+    topo.devices = blank ? [] : structuredClone(lab.devices || []);
+    topo.links = blank ? [] : structuredClone(lab.links || []);
+    topo.txttips = blank ? [] : structuredClone(lab.txttips || []);
+    topo.devices.forEach((device, i) => {
+      device.x ??= 100 + 190 * (i % 5);
+      device.y ??= 80 + 135 * Math.floor(i / 5);
+    });
     topo.selected = topo.devices.length ? 0 : -1;
+    topo.selectedLink = -1;
     topo.linkFrom = null;
     topo.linking = false;
     topo.existingId = lab && !blank ? lab.id : "";
@@ -175,137 +236,209 @@
     topo.subtitle = lab && !blank ? (lab.subtitle || "") : "自定义拓扑沙箱";
     $("#topoTitle", topo.modal).value = topo.title;
     $("#topoSubtitle", topo.modal).value = topo.subtitle;
-    $("#topoLinkMode", topo.modal).classList.remove("primary");
-    $("#topoLinkMode", topo.modal).textContent = "连接两台设备";
+    $("#topoSearch").value = '';
     $("#topoSave", topo.modal).textContent = topo.copyOnly ? "另存为沙箱" : "保存沙箱";
     $("#topoSaveNote", topo.modal).textContent = topo.copyOnly
       ? "内置/模板实验不会原地修改，会另存一个自定义沙箱。"
-      : "保存后会清理旧拓扑状态，需要重新一键搭建。";
+      : "只更改布局或标题可保留控制台映射。更改接线、设备或地址后需重新搭建。";
     $("#topoError", topo.modal).classList.add("hidden");
+    topo.initial = designJSON();
+    topo.history = [topo.initial];
+    topo.cursor = 0;
+    topo.canvas.auto = true;
+    renderTopoPalette();
     renderTopology();
+    scheduleInspection();
   }
 
   async function openTopology(lab) {
+    const seq = ++topo.loadSeq;
     try {
       await loadModels();
     } catch (err) {
       return notify(err.message || "读取设备型号失败");
     }
+    if (seq !== topo.loadSeq || topo.busy) return;
     ensureTopoModal();
-    resetTopology(lab, !lab);
     openModal(topo.modal.id);
+    resetTopology(lab, !lab);
+    $("#topoFit").focus();
+  }
+
+  function activeTool(id) { return $('#' + id).getAttribute('aria-pressed') === 'true'; }
+
+  function designJSON() {
+    return JSON.stringify({ devices: topo.devices, links: topo.links, txttips: topo.txttips,
+      title: $('#topoTitle').value, subtitle: $('#topoSubtitle').value });
+  }
+
+  function canCloseDesign() {
+    return !topo.busy && (topo.initial === designJSON() || confirm('放弃本次还未保存的设计？'));
+  }
+
+  function historyButtons() {
+    $('#topoUndo').disabled = topo.cursor <= 0;
+    $('#topoRedo').disabled = topo.cursor >= topo.history.length - 1;
+  }
+
+  function commitDesign() {
+    const entry = designJSON();
+    if (topo.history[topo.cursor] === entry) return;
+    topo.history.splice(topo.cursor + 1);
+    topo.history.push(entry);
+    if (topo.history.length > 61) topo.history.shift();
+    topo.cursor = topo.history.length - 1;
+    historyButtons();
+    scheduleInspection();
+  }
+
+  function travel(direction) {
+    if (topo.busy || topo.canvas.drag) return;
+    const saved = topo.history[topo.cursor + direction];
+    if (!saved) return;
+    topo.cursor += direction;
+    const data = JSON.parse(saved);
+    $('#topoTitle').value = data.title;
+    $('#topoSubtitle').value = data.subtitle;
+    Object.assign(topo, data);
+    selectDevice(-1);
+    topo.canvas.fit();
+    scheduleInspection();
+  }
+
+  function scheduleInspection() {
+    clearTimeout(topo.timer);
+    topo.revision++;
+    $('#topoError').classList.add('hidden');
+    $('#topoFindings').textContent = topo.devices.length ? '正在检查接线…' : '从设备库添加第一台设备';
+    $('#topoSave').disabled = !topo.devices.length;
+    if (topo.devices.length) topo.timer = setTimeout(() => inspectDesign(false), 160);
+  }
+
+  async function inspectDesign(arrange) {
+    if (!topo.devices.length || topo.busy) return;
+    if (topo.canvas.drag) return scheduleInspection();
+    clearTimeout(topo.timer);
+    const seq = ++topo.revision;
+    const before = designJSON();
+    const r = await api('/api/topology/validate', { devices: topo.devices, links: topo.links, arrange });
+    if (seq !== topo.revision || topo.busy) return;
+    if (topo.canvas.drag || before !== designJSON()) return scheduleInspection();
+    const box = $('#topoFindings');
+    box.replaceChildren();
+    if (!r.ok) {
+      const message = r.errors?.join('；') || r.error || '接线检查暂不可用';
+      box.append(el('div', 'issue', message));
+      $('#topoSave').disabled = !!r.errors?.length;
+      return;
+    }
+    $('#topoSave').disabled = false;
+    if (arrange) {
+      r.devices.forEach((p, i) => Object.assign(topo.devices[i], { x: p.x, y: p.y }));
+      topo.canvas.auto = true;
+      commitDesign();
+      renderTopology();
+    }
+    const { ports, spare_ports: spare } = r.summary;
+    box.append(el('b', r.warnings.length ? 'caution' : 'good', r.warnings.length ? `${r.warnings.length} 条设计提示` : '接线检查通过'),
+      el('small', '', `有线接口已用 ${ports} · 空闲 ${spare}`));
+    for (const warning of r.warnings) {
+      const target = topo.devices.findIndex(d => warning.devices.includes(d.name));
+      const item = el(target >= 0 ? 'button' : 'div', 'topo-warning', warning.message);
+      if (target >= 0) item.onclick = () => { selectDevice(target); topo.canvas.center(topo.devices[target]); };
+      box.append(item);
+    }
+  }
+
+  function paintDesign() {
+    topo.canvas.show(topo, { selected: topo.devices[topo.selected]?.name, edge: topo.selectedLink,
+      ports: activeTool('topoPorts') });
   }
 
   function renderTopology() {
-    if (!topo.modal) return;
-    renderTopoPalette();
-    renderTopoNodes();
-    renderTopoLines();
+    paintDesign();
     renderTopoInspector();
     renderTopoLinks();
-    $("#topoCount", topo.modal).textContent = `${topo.devices.length} 台设备 / ${topo.links.length} 条链路`;
+    historyButtons();
+    $('#topoLinkMode').setAttribute('aria-pressed', String(topo.linking));
+    $('#topoLinkMode').textContent = topo.linking ? '取消连线' : '添加连线';
+    $('#topoModeHint').textContent = !topo.linking ? '拖动空白平移 · 滚轮缩放' :
+      topo.linkFrom == null ? '请点选第一台设备' : `从 ${topo.devices[topo.linkFrom].name} 连到哪台设备？`;
+    $('#topoCount').textContent = `${topo.devices.length}/${topo.maxDevices} 台设备 · ${topo.links.length}/${topo.maxLinks} 条链路`;
+  }
+
+  function addDevice(item, x, y) {
+    if (topo.devices.length >= topo.maxDevices) return notify(`最多添加 ${topo.maxDevices} 台设备`);
+    const model = item.model;
+    if (x == null) {
+      for (let i = 0; i < 200; i++) {
+        x = 90 + i % 6 * 192;
+        y = 80 + Math.floor(i / 6) * 122;
+        if (!topo.devices.some(d => Math.abs(d.x - x) < 123 && Math.abs(d.y - y) < 76)) break;
+      }
+    }
+    const snap = activeTool('topoSnap') ? 10 : 1;
+    const position = v => Math.max(0, Math.min(3000, Math.round(v / snap) * snap));
+    const d = { name: defaultName(model), model, x: position(x), y: position(y) };
+    setEndpointDefaults(d, item);
+    topo.devices.push(d);
+    selectDevice(topo.devices.length - 1);
+    topo.canvas.fit();
+    commitDesign();
+  }
+
+  function setEndpointDefaults(d, item) {
+    if (!item.endpoint) return;
+    let host = 10;
+    while (topo.devices.some(device => device.ip === `192.168.10.${host}`)) host++;
+    d.ip = item.wireless ? '0.0.0.0' : `192.168.10.${host}`;
+    d.mask = item.wireless ? '0.0.0.0' : '255.255.255.0';
+    d.gateway = item.wireless ? '0.0.0.0' : '192.168.10.1';
   }
 
   function renderTopoPalette() {
     const box = $("#topoModels", topo.modal);
     box.innerHTML = "";
-    (topo.models || []).forEach((item) => {
+    const query = $('#topoSearch').value.trim().toLowerCase();
+    (topo.models || []).filter(item => item.label.toLowerCase().includes(query)).forEach((item) => {
       const button = el("button", "topo-model");
-      button.appendChild(el("b", null, item.label));
-      button.appendChild(el("small", null, item.console ? "有 console" : "无 console"));
-      button.onclick = () => {
-        const model = item.model;
-        const device = {
-          name: defaultName(model), model,
-          x: 100 + (topo.devices.length % 5) * 150,
-          y: 100 + Math.floor(topo.devices.length / 5) * 130
-        };
-        if (item.endpoint) {
-          device.ip = item.wireless ? "0.0.0.0" : "192.168.10.10";
-          device.mask = item.wireless ? "0.0.0.0" : "255.255.255.0";
-          device.gateway = item.wireless ? "0.0.0.0" : "192.168.10.1";
-        }
-        topo.devices.push(device);
-        topo.selected = topo.devices.length - 1;
-        renderTopology();
-      };
+      button.append(T.icon(item.model, 20), el('b', '', item.label));
+      button.draggable = true;
+      button.ondragstart = e => e.dataTransfer.setData('application/x-coach-model', item.model);
+      button.onclick = () => addDevice(item);
       box.appendChild(button);
     });
+    if (!box.childElementCount) box.append(el('span', 'studio-empty', '没有匹配的型号'));
   }
 
-  function makeTopoNode(device, index) {
-    const node = el("div", "topo-node");
-    if (index === topo.selected) node.classList.add("on");
-    if (topo.linkFrom === index) node.classList.add("linking");
-    node.style.left = `${coordinate(device.x, 100)}px`;
-    node.style.top = `${coordinate(device.y, 100)}px`;
-    const badge = el("div", "topo-node-model", device.model);
-    const name = el("b", null, device.name);
-    const info = modelInfo(device.model);
-    const meta = el("small", null, info.endpoint ? (device.ip || "0.0.0.0")
-      : info.console ? "console" : "在 eNSP 中操作");
-    node.appendChild(badge);
-    node.appendChild(name);
-    node.appendChild(meta);
-    node.addEventListener("pointerdown", (event) => startNodeDrag(event, index));
-    return node;
+  function selectDevice(index) {
+    Object.assign(topo, { selected: index, selectedLink: -1, linkFrom: null, linking: false });
+    renderTopology();
+    $('.topo-inspector', topo.modal).scrollTop = 0;
   }
 
-  function renderTopoNodes() {
-    const box = $("#topoNodes", topo.modal);
-    box.innerHTML = "";
-    topo.devices.forEach((device, index) => box.appendChild(makeTopoNode(device, index)));
+  function selectLink(index) {
+    Object.assign(topo, { selected: -1, selectedLink: index, linkFrom: null, linking: false });
+    renderTopology();
+    $('.topo-inspector', topo.modal).scrollTop = 0;
   }
 
-  function startNodeDrag(event, index) {
-    event.preventDefault();
-    const stage = $("#topoStage", topo.modal);
-    const rect = stage.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const device = topo.devices[index];
-    const originX = Number(device.x) || 0;
-    const originY = Number(device.y) || 0;
-    let moved = false;
-    const move = (moveEvent) => {
-      const dx = moveEvent.clientX - startX;
-      const dy = moveEvent.clientY - startY;
-      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
-      device.x = Math.max(0, Math.min(topo.stageW - 110, Math.round(originX + dx)));
-      device.y = Math.max(0, Math.min(topo.stageH - 70, Math.round(originY + dy)));
-      const node = $("#topoNodes", topo.modal).children[index];
-      if (node) {
-        node.style.left = `${device.x}px`;
-        node.style.top = `${device.y}px`;
-      }
-      renderTopoLines();
-    };
-    const cleanup = () => {
-      document.removeEventListener("pointermove", move);
-      document.removeEventListener("pointerup", up);
-      document.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("blur", cancel);
-    };
-    const up = () => {
-      cleanup();
-      if (!moved) chooseTopoNode(index);
-    };
-    const cancel = () => cleanup();
-    document.addEventListener("pointermove", move);
-    document.addEventListener("pointerup", up);
-    document.addEventListener("pointercancel", cancel);
-    window.addEventListener("blur", cancel);
+  function portChoices(device, skip = -1) {
+    const ports = modelInfo(device.model).ports || [];
+    const used = T.connections(topo, device.name).filter(c => c.index !== skip).map(c => T.portName(device, c.out));
+    return ports.filter(port => !used.includes(port));
   }
 
   function chooseTopoNode(index) {
-    if (!topo.linking) {
-      topo.selected = index;
-      renderTopology();
-      return;
-    }
+    if (!topo.linking) return selectDevice(index);
+    if (topo.links.length >= topo.maxLinks) return notify(`最多添加 ${topo.maxLinks} 条链路`);
+    const device = topo.devices[index];
+    if (T.isWifi(device)) return notify('无线终端请在 eNSP 中关联 SSID');
+    if (!portChoices(device).length) return notify(`${device.name} 已无空闲有线接口`);
     if (topo.linkFrom == null) {
       topo.linkFrom = index;
       topo.selected = index;
+      topo.selectedLink = -1;
       renderTopology();
       return;
     }
@@ -316,41 +449,43 @@
     }
     const a = topo.devices[topo.linkFrom];
     const b = topo.devices[index];
-    if (a && b) {
-      if (!modelInfo(a.model).ports?.length || !modelInfo(b.model).ports?.length) {
-        topo.linkFrom = null;
-        renderTopology();
-        return notify("无线终端请在 eNSP 中关联 SSID");
-      }
-      topo.links.push({ a: a.name, b: b.name });
-    }
-    topo.linkFrom = null;
-    topo.linking = false;
-    $("#topoLinkMode", topo.modal).classList.remove("primary");
-    $("#topoLinkMode", topo.modal).textContent = "连接两台设备";
-    renderTopology();
+    const aPort = portChoices(a)[0], bPort = portChoices(b)[0];
+    if (!aPort || !bPort) return notify('没有空闲接口');
+    topo.links.push({ a: a.name, aPort, b: b.name, bPort });
+    selectLink(topo.links.length - 1);
+    commitDesign();
   }
 
-  function renderTopoLines() {
-    const svg = $("#topoLines", topo.modal);
-    svg.innerHTML = "";
-    topo.links.forEach((link) => {
-      const a = topo.devices.find((item) => item.name === link.a);
-      const b = topo.devices.find((item) => item.name === link.b);
-      if (!a || !b) return;
-      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-      line.setAttribute("x1", String(coordinate(a.x, 0) + 52));
-      line.setAttribute("y1", String(coordinate(a.y, 0) + 30));
-      line.setAttribute("x2", String(coordinate(b.x, 0) + 52));
-      line.setAttribute("y2", String(coordinate(b.y, 0) + 30));
-      line.setAttribute("class", "topo-line");
-      svg.appendChild(line);
-    });
+  function removeLink(index) {
+    topo.links.splice(index, 1);
+    selectDevice(-1);
+    commitDesign();
+  }
+
+  function inspectLink(box, link) {
+    for (const side of ['a', 'b']) {
+      const d = topo.devices.find(item => item.name === link[side]);
+      if (!d) continue;
+      const field = side + 'Port', options = portChoices(d, topo.selectedLink);
+      const label = el('label', '', d.name + ' 的接口');
+      const select = el('select');
+      const current = T.portName(d, link[field]);
+      if (current && !options.includes(current)) options.unshift(current);
+      for (const port of options) select.add(new Option(port, port));
+      select.value = current;
+      select.onchange = () => { link[field] = select.value; renderTopology(); commitDesign(); };
+      label.append(select);
+      box.append(label);
+    }
+    const remove = el('button', 'btn ghost studio-danger', '删除链路');
+    remove.onclick = () => removeLink(topo.selectedLink);
+    box.append(remove);
   }
 
   function renderTopoInspector() {
     const box = $("#topoInspector", topo.modal);
     box.innerHTML = "";
+    if (topo.links[topo.selectedLink]) return inspectLink(box, topo.links[topo.selectedLink]);
     const device = topo.devices[topo.selected];
     if (!device) {
       box.appendChild(el("p", "studio-empty", "选择设备后在这里编辑名称、型号和终端地址。"));
@@ -375,8 +510,10 @@
         if (link.a === old) link.a = value;
         if (link.b === old) link.b = value;
       });
-      device.name = value;
-      renderTopology();
+      name.value = device.name = value;
+      paintDesign();
+      renderTopoLinks();
+      commitDesign();
     };
     nameLabel.appendChild(name);
     box.appendChild(nameLabel);
@@ -390,44 +527,47 @@
       model.appendChild(option);
     });
     model.onchange = () => {
-      if (topo.links.some((link) => link.a === device.name || link.b === device.name)) {
-        if (!confirm("换型号会删除这台设备的链路，继续？")) {
+      const info = modelInfo(model.value);
+      const incompatible = new Set(T.connections(topo, device.name)
+        .filter(c => !info.ports.includes(T.portName(device, c.out))).map(c => c.index));
+      if (incompatible.size) {
+        if (!confirm(`新型号缺少所需接口，将删除 ${incompatible.size} 条链路，继续？`)) {
           model.value = device.model;
           return;
         }
-        topo.links = topo.links.filter((link) => link.a !== device.name && link.b !== device.name);
+        topo.links = topo.links.filter((_, i) => !incompatible.has(i));
       }
+      const old = modelInfo(device.model);
       device.model = model.value;
-      const info = modelInfo(device.model);
-      if (info.endpoint && !device.ip) {
-        device.ip = info.wireless ? "0.0.0.0" : "192.168.10.10";
-        device.mask = info.wireless ? "0.0.0.0" : "255.255.255.0";
-        device.gateway = info.wireless ? "0.0.0.0" : "192.168.10.1";
+      if (old.model === 'AP6050') { delete device.serial; delete device.mac; }
+      if (!info.endpoint || !old.endpoint || info.wireless !== old.wireless) {
+        for (const key of ['ip', 'mask', 'gateway']) delete device[key];
+        setEndpointDefaults(device, info);
       }
-      renderTopology();
+      selectDevice(topo.selected);
+      commitDesign();
     };
     modelLabel.appendChild(model);
     box.appendChild(modelLabel);
 
-    if (modelInfo(device.model).endpoint) {
-      [["ip", "IP 地址"], ["mask", "子网掩码"], ["gateway", "默认网关"]].forEach(([key, label]) => {
-        const wrapper = el("label", null, label);
-        const input = el("input");
-        input.value = device[key] || "";
-        input.oninput = () => { device[key] = input.value.trim(); };
-        wrapper.appendChild(input);
-        box.appendChild(wrapper);
-      });
+    const fields = T.isEndpoint(device) ? [['ip', 'IP 地址'], ['mask', '子网掩码'], ['gateway', '默认网关']]
+      : device.model === 'AP6050' ? [['mac', 'AP MAC 地址'], ['serial', 'AP 序列号']] : [];
+    for (const [key, label] of fields) {
+      const wrapper = el('label', '', label), input = el('input');
+      input.value = device[key] || '';
+      input.maxLength = key === 'serial' ? 32 : key === 'mac' ? 17 : 15;
+      input.oninput = () => {
+        device[key] = input.value.trim();
+        if (key === 'ip') paintDesign();
+        scheduleInspection();
+      };
+      input.onchange = commitDesign;
+      wrapper.append(input);
+      box.append(wrapper);
     }
-    if (device.model === "AP6050") {
-      [["mac", "AP MAC 地址"], ["serial", "AP 序列号"]].forEach(([key, label]) => {
-        const wrapper = el("label", null, label);
-        const input = el("input");
-        input.value = device[key] || "";
-        input.oninput = () => { device[key] = input.value.trim(); };
-        wrapper.appendChild(input);
-        box.appendChild(wrapper);
-      });
+    if (modelInfo(device.model).ports.length) {
+      const free = portChoices(device).length, total = modelInfo(device.model).ports.length;
+      box.append(el('small', 'studio-dim', `有线接口已用 ${total - free}/${total} · 空闲 ${free}`));
     }
     if (modelInfo(device.model).wireless) {
       box.appendChild(el("p", "studio-note", "在 eNSP 的无线终端窗口选择 SSID 并获取 DHCP 地址。"));
@@ -437,12 +577,8 @@
       const current = topo.devices[topo.selected];
       topo.links = topo.links.filter((link) => link.a !== current.name && link.b !== current.name);
       topo.devices.splice(topo.selected, 1);
-      topo.linkFrom = null;
-      topo.linking = false;
-      $("#topoLinkMode", topo.modal).classList.remove("primary");
-      $("#topoLinkMode", topo.modal).textContent = "连接两台设备";
-      topo.selected = topo.devices.length ? Math.min(topo.selected, topo.devices.length - 1) : -1;
-      renderTopology();
+      selectDevice(-1);
+      commitDesign();
     };
     box.appendChild(remove);
   }
@@ -456,15 +592,15 @@
     }
     topo.links.forEach((link, index) => {
       const row = el("div", "topo-link-row");
-      const text = el("div");
+      const text = el('button', 'topo-link');
+      text.setAttribute('aria-pressed', String(topo.selectedLink === index));
+      text.onclick = () => selectLink(index);
       text.appendChild(el("b", null, `${link.a} ↔ ${link.b}`));
       text.appendChild(el("small", null, `${link.aPort || "自动"} / ${link.bPort || "自动"}`));
       const remove = el("button", "topo-remove", "×");
-      remove.title = "删除链路";
-      remove.onclick = () => {
-        topo.links.splice(index, 1);
-        renderTopology();
-      };
+      remove.title = `删除 ${link.a} 到 ${link.b} 的链路`;
+      remove.setAttribute('aria-label', remove.title);
+      remove.onclick = () => removeLink(index);
       row.appendChild(text);
       row.appendChild(remove);
       box.appendChild(row);
@@ -472,7 +608,7 @@
   }
 
   async function saveTopology() {
-    if (topo.busy) return;
+    if (topo.busy || topo.canvas.drag) return;
     const error = $("#topoError", topo.modal);
     error.classList.add("hidden");
     const title = ($("#topoTitle", topo.modal).value || "").trim();
@@ -484,211 +620,332 @@
       txttips: topo.txttips
     };
     if (!topo.copyOnly && topo.existingId) payload.id = topo.existingId;
-    topo.busy = true;
-    $("#topoSave", topo.modal).disabled = true;
-    const result = await api("/api/topology/save", payload);
-    topo.busy = false;
-    $("#topoSave", topo.modal).disabled = false;
+    clearTimeout(topo.timer);
+    topo.revision++;
+    const button = $('#topoSave'), caption = button.textContent;
+    topo.modal.inert = topo.busy = true;
+    button.textContent = '保存中…';
+    let result;
+    try {
+      result = await api('/api/topology/save', payload);
+    } finally {
+      topo.modal.inert = topo.busy = false;
+      button.textContent = caption;
+    }
     if (!result.ok) {
+      scheduleInspection();
       error.textContent = result.error || "保存失败";
       error.classList.remove("hidden");
       return;
     }
     closeModal(topo.modal.id);
-    notify("沙箱已保存，请重新一键搭建");
+    notify(result.sameTopology && result.mappingRetained ? '已保存，保留原有控制台映射' : '沙箱已保存，点「一键搭建」生成 eNSP 工程');
     announce(result.lab);
   }
 
   // ---------------------------------------------------------------------
   // Web terminal
   // ---------------------------------------------------------------------
-  const terminal = {
-    modal: null, lab: null, socket: null, device: "", history: [], historyIndex: 0,
-    generation: 0
-  };
+  const terminal = { modal: null, lab: null, active: null, tabs: new Map(), panes: [], generation: 0 };
 
   function ensureTerminalModal() {
     if (terminal.modal) return terminal.modal;
     terminal.modal = modal("terminalModal", `
-      <div class="modal-box studio-box terminal-box">
+      <div class="modal-box studio-box terminal-box" role="dialog" aria-modal="true" aria-label="Web 终端">
         <div class="studio-head">
           <div class="studio-title">
             <h3>Web 终端</h3>
-            <p>行模式 console 会话；命令执行在当前设备视图，支持 system-view 等交互。</p>
+            <p id="termCaption"></p>
           </div>
           <div class="studio-head-actions">
-            <span id="termState" class="term-state">未连接</span>
-            <button id="termReconnect" class="btn ghost">重连</button>
-            <button class="x" data-close>×</button>
+            <span id="termCount" class="studio-dim"></span>
+            <div class="map-switch" id="termLayout" role="group" aria-label="终端布局">
+              <button data-count="1" aria-pressed="true">单屏</button>
+              <button data-count="2" aria-pressed="false">双屏</button>
+              <button data-count="4" aria-pressed="false">四屏</button>
+            </div>
+            <button class="x" aria-label="关闭全部终端" data-close>×</button>
           </div>
         </div>
         <div id="termDevices" class="term-devices"></div>
-        <pre id="termOut" class="term-out" tabindex="0"></pre>
-        <div class="term-composer">
-          <span class="term-prompt">&gt;</span>
-          <input id="termInput" autocomplete="off" spellcheck="false" placeholder="输入命令，Enter 执行；↑↓ 翻历史，Ctrl+L 清屏">
-          <button id="termSend" class="btn primary">执行</button>
-        </div>
-        <p class="studio-note">终端不会显示彩色图表或实时逐字符回显；长输出会完整回传。设备需先在 eNSP 中启动。</p>
+        <div id="termScreens" data-count="1"></div>
+        <p class="studio-note">点击窗格后，从上方选择要显示的设备。切换布局保留会话，关闭窗口断开全部连接。↑↓ 历史 · Ctrl+L 清屏</p>
       </div>`);
-    $("#termSend", terminal.modal).onclick = sendTerminalCommand;
-    $("#termReconnect", terminal.modal).onclick = () => connectTerminal(terminal.device);
-    $("#termInput", terminal.modal).addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        sendTerminalCommand();
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        terminal.historyIndex = Math.max(0, terminal.historyIndex - 1);
-        $("#termInput", terminal.modal).value = terminal.history[terminal.historyIndex] || "";
-      } else if (event.key === "ArrowDown") {
-        event.preventDefault();
-        terminal.historyIndex = Math.min(terminal.history.length, terminal.historyIndex + 1);
-        $("#termInput", terminal.modal).value = terminal.history[terminal.historyIndex] || "";
-      } else if (event.key.toLowerCase() === "l" && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        $("#termOut", terminal.modal).textContent = "";
-      }
+    for (const button of $('#termLayout').children) {
+      button.onclick = () => arrangeTerminals(Number(button.dataset.count));
+    }
+    terminal.modal.querySelector('[data-close]').onclick = closeTerminal;
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.isComposing && terminal.lab) closeTerminal();
     });
-    terminal.modal.addEventListener("click", (event) => {
-      if (event.target === terminal.modal) closeTerminal();
-    });
-    terminal.modal.querySelector("[data-close]").addEventListener("click", closeTerminal);
+    window.addEventListener('pagehide', closeTerminal);
     return terminal.modal;
   }
 
-  function terminalAppend(text, cls) {
-    const out = $("#termOut", terminal.modal);
+  function createTerminal({ name, up, port }) {
+    const button = el('button', 'term-device', name), pane = el('section', 'term-pane');
+    pane.innerHTML = `
+      <div class="term-head">
+        <b></b><small></small><span class="term-state" role="status"></span>
+        <button class="term-clear" title="Ctrl+L">清屏</button>
+        <button class="term-reconnect">重连</button>
+      </div>
+      <pre class="term-out" tabindex="0"></pre>
+      <div class="term-composer">
+        <span class="term-prompt"></span>
+        <input autocomplete="off" spellcheck="false" placeholder="输入命令，Enter 执行">
+        <button class="btn primary term-send">执行</button>
+      </div>`;
+    const screen = $('.term-out', pane), input = $('input', pane);
+    const tab = { name, up, button, pane, screen, input, history: [], index: 0, draft: '', follow: true,
+      send: $('.term-send', pane), reconnect: $('.term-reconnect', pane), stateLabel: $('.term-state', pane),
+      socket: null, connecting: false, ready: false, pending: false, seq: 0, started: false };
+    terminal.tabs.set(name, tab);
+    button.dataset.device = pane.dataset.device = name;
+    button.title = `Console ${port}`;
+    button.onclick = () => activateTerminal(tab, true);
+    pane.hidden = true;
+    pane.setAttribute('aria-label', name + ' 控制台');
+    $('.term-head b', pane).textContent = name;
+    $('.term-head small', pane).textContent = `Console ${port}`;
+    $('.term-prompt', pane).textContent = `${name} >`;
+    screen.setAttribute('aria-label', name + ' 终端输出');
+    input.setAttribute('aria-label', name + ' 设备命令');
+    for (const event of ['pointerdown', 'focusin']) pane.addEventListener(event, () => activateTerminal(tab));
+    tab.send.onclick = () => sendTerminalCommand(tab);
+    $('.term-clear', pane).onclick = () => { screen.replaceChildren(); input.focus(); };
+    tab.reconnect.onclick = () => {
+      if (tab.socket || tab.connecting) {
+        disconnect(tab);
+        terminalState(tab, '已断开', true);
+      } else connectTerminal(tab);
+    };
+    input.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (event.key === "Enter") {
+        event.preventDefault();
+        sendTerminalCommand(tab);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        if (tab.index === tab.history.length) tab.draft = input.value;
+        tab.index = Math.max(0, tab.index - 1);
+        input.value = tab.history[tab.index] ?? tab.draft;
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        if (tab.index === tab.history.length) return;
+        tab.index = Math.min(tab.history.length, tab.index + 1);
+        input.value = tab.history[tab.index] ?? tab.draft;
+      } else if (event.key.toLowerCase() === "l" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        tab.screen.replaceChildren();
+      }
+    });
+    $('#termDevices').append(button);
+    $('#termScreens').append(pane);
+    terminalState(tab, up ? '可连接' : '未就绪', !up);
+    if (!up) terminalAppend(tab, `${name} 的控制台尚未就绪。请在 eNSP 中启动设备后点「重连」。`, 'term-system');
+  }
+
+  function terminalAppend(tab, text, cls) {
+    const out = tab.screen;
+    const follow = out.scrollHeight - out.clientHeight - out.scrollTop < 36;
     const span = el("span", cls || "");
     span.textContent = text.endsWith("\n") ? text : text + "\n";
     out.appendChild(span);
-    if (out.textContent.length > 250000) {
-      out.textContent = out.textContent.slice(-180000);
+    while (out.childElementCount > 1 && (out.childElementCount > 500 || out.textContent.length > 600000)) {
+      out.firstChild.remove();
     }
-    out.scrollTop = out.scrollHeight;
+    if (follow && !tab.pane.hidden) out.scrollTop = out.scrollHeight;
   }
 
-  function terminalState(text, bad) {
-    const node = $("#termState", terminal.modal);
-    node.textContent = text;
-    node.classList.toggle("bad", !!bad);
+  function terminalState(tab, text, bad = false) {
+    tab.button.classList.toggle('up', tab.ready);
+    tab.button.textContent = tab.name + (tab.pending ? ' · 执行中' : bad ? ' · ' + text : '');
+    tab.stateLabel.textContent = text;
+    tab.stateLabel.classList.toggle('bad', bad);
+    tab.stateLabel.classList.toggle('waiting', !bad && (!tab.ready || tab.pending));
+    tab.input.disabled = !tab.ready;
+    tab.send.disabled = !tab.ready || tab.pending;
+    tab.reconnect.textContent = tab.socket || tab.connecting ? '断开' : '重连';
+    tab.reconnect.disabled = tab.pending;
+    const ready = [...terminal.tabs.values()].filter(item => item.ready).length;
+    $('#termCount').textContent = `已连接 ${ready} / 8`;
   }
 
-  async function openTerminal(lab) {
-    ensureTerminalModal();
+  function displayTerminals(panes, active) {
+    for (const tab of terminal.panes) {
+      const out = tab.screen;
+      tab.scroll = out.scrollTop;
+      tab.follow = out.scrollHeight - out.clientHeight - out.scrollTop < 36;
+    }
+    terminal.panes = panes;
+    $('#termScreens').dataset.count = String(panes.length);
+    for (const button of $('#termLayout').children) {
+      const count = Number(button.dataset.count);
+      button.disabled = count > terminal.tabs.size;
+      button.setAttribute('aria-pressed', String(count === panes.length));
+    }
+    for (const tab of terminal.tabs.values()) {
+      const index = panes.indexOf(tab);
+      tab.pane.hidden = index < 0;
+      tab.pane.style.order = index;
+      tab.button.classList.toggle('visible', index >= 0);
+      tab.button.dataset.slot = index < 0 ? '' : String(index + 1);
+    }
+    for (const tab of panes) {
+      tab.screen.scrollTop = tab.follow ? tab.screen.scrollHeight : tab.scroll;
+      if (!tab.started && tab.up) connectTerminal(tab);
+    }
+    activateTerminal(active, true);
+  }
+
+  function arrangeTerminals(count) {
+    const active = terminal.active;
+    if (!active || count > terminal.tabs.size || terminal.panes.length === count) return;
+    const tabs = [...terminal.tabs.values()];
+    const choices = new Set([...terminal.panes, ...tabs.filter(t => t.ready), ...tabs.filter(t => t.up), ...tabs]);
+    const panes = [...choices].slice(0, count);
+    if (!panes.includes(active)) panes[count - 1] = active;
+    displayTerminals(panes, active);
+  }
+
+  function activateTerminal(tab, focus = false) {
+    if (!terminal.panes.includes(tab)) {
+      const panes = terminal.panes.map(t => t === terminal.active ? tab : t);
+      return displayTerminals(panes, tab);
+    }
+    if (terminal.active === tab && !focus) return;
+    const old = terminal.active;
+    old?.button.classList.remove('on');
+    old?.pane.classList.remove('active');
+    terminal.active = tab;
+    tab.button.classList.add('on');
+    tab.pane.classList.add('active');
+    if (focus) {
+      tab.pane.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      (tab.ready ? tab.input : tab.screen).focus({ preventScroll: true });
+    }
+  }
+
+  async function openTerminal(lab, preferredDevice, otherDevice) {
     if (!lab) return notify("先选一个实验");
+    ensureTerminalModal();
+    closeTerminal();
+    const generation = terminal.generation;
     terminal.lab = lab;
-    terminal.device = "";
-    const status = await api(`/api/lab/${encodeURIComponent(lab.id)}/status`);
-    const devices = (status.devices || []).filter((item) => item.port);
-    const tabs = $("#termDevices", terminal.modal);
-    tabs.innerHTML = "";
-    if (!devices.length) {
-      terminalState("设备未启动", true);
-      tabs.appendChild(el("span", "studio-dim", "没有 console 设备。先在 eNSP 中点启动。"));
-    } else {
-      devices.forEach((item) => {
-        const button = el("button", "term-device", `${item.name}${item.up ? "" : " · 未就绪"}`);
-        button.classList.toggle("up", !!item.up);
-        button.onclick = () => connectTerminal(item.name);
-        button.dataset.device = item.name;
-        tabs.appendChild(button);
-      });
-      terminal.device = devices[0].name;
-    }
-    $("#termOut", terminal.modal).textContent = "";
+    $('#termCaption').textContent = lab.title;
+    $('#termCount').textContent = '读取状态…';
+    for (const button of $('#termLayout').children) button.disabled = true;
     openModal(terminal.modal.id);
-    setTimeout(() => $("#termInput", terminal.modal).focus(), 60);
-    if (terminal.device) connectTerminal(terminal.device);
-    else terminalState("未连接", true);
+    $('[data-close]', terminal.modal).focus();
+    const status = await api(`/api/lab/${encodeURIComponent(lab.id)}/status`);
+    if (generation !== terminal.generation) return;
+    const devices = (status.devices || []).filter(item => item.port && lab.devices.some(d => d.name === item.name && !T.isEndpoint(d)));
+    if (!devices.length) {
+      $('#termCount').textContent = '未连接';
+      const reason = status.error || (status.built ? '这张拓扑没有命令行设备，请在 eNSP 界面操作终端。' : '请先一键搭建并在 eNSP 中启动设备。');
+      const retry = el('button', 'net-tool', '刷新');
+      retry.onclick = () => openTerminal(lab, preferredDevice, otherDevice);
+      $('#termDevices').append(retry);
+      $('#termScreens').append(el('p', 'studio-empty', reason));
+      return;
+    }
+    devices.forEach(createTerminal);
+    const first = terminal.tabs.get(preferredDevice) || terminal.tabs.get((devices.find(d => d.up) || devices[0]).name);
+    const second = terminal.tabs.get(otherDevice);
+    displayTerminals(second && second !== first ? [first, second] : [first], first);
   }
 
-  async function connectTerminal(device) {
-    if (!terminal.lab || !device) return;
-    const generation = ++terminal.generation;
-    closeTerminalSocket();
-    terminal.device = device;
-    $("#termDevices", terminal.modal).querySelectorAll(".term-device").forEach((button) => {
-      button.classList.toggle("on", button.dataset.device === device);
-    });
-    terminalState("连接中…", false);
-    $("#termInput", terminal.modal).disabled = true;
-    $("#termSend", terminal.modal).disabled = true;
-    let token;
+  async function connectTerminal(tab) {
+    if (tab.socket || tab.connecting) return;
+    const seq = ++tab.seq;
+    const current = () => seq === tab.seq;
+    tab.started = tab.connecting = true;
+    terminalState(tab, '连接中…');
+    let socket;
     try {
-      token = await window.enspGetToken(true);
+      const token = await window.enspGetToken(true);
+      if (!current()) return;
+      const url = new URL('/ws/terminal', location.href);
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      url.search = new URLSearchParams({ token, lab_id: terminal.lab.id, device: tab.name });
+      socket = tab.socket = new WebSocket(url);
     } catch (err) {
-      if (generation === terminal.generation) {
-        terminalState("会话失败", true);
-        terminalAppend(err.message || "无法获取本地会话", "term-error");
+      if (current()) {
+        tab.connecting = false;
+        terminalState(tab, '连接失败', true);
+        terminalAppend(tab, err.message || '无法建立本地会话', 'term-error');
       }
       return;
     }
-    if (generation !== terminal.generation || terminal.modal.classList.contains("hidden") || !terminal.lab) return;
-    const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const url = `${scheme}://${location.host}/ws/terminal?token=${encodeURIComponent(token)}` +
-      `&lab_id=${encodeURIComponent(terminal.lab.id)}&device=${encodeURIComponent(device)}`;
-    const socket = new WebSocket(url);
-    terminal.socket = socket;
-    const current = () => generation === terminal.generation && terminal.socket === socket;
     socket.onopen = () => {
       if (!current()) return;
-      terminalState("设备连接中…", false);
-      $("#termInput", terminal.modal).disabled = true;
-      $("#termSend", terminal.modal).disabled = true;
+      terminalState(tab, '等待设备…');
     };
     socket.onmessage = (event) => {
       if (!current()) return;
       let data;
       try { data = JSON.parse(event.data); } catch (err) { return; }
       if (data.type === "ready") {
-        terminalAppend(`--- ${data.device} 已连接 ---`, "term-system");
-        if (data.output) terminalAppend(data.output);
-        terminalState("已连接", false);
-        $("#termInput", terminal.modal).disabled = false;
-        $("#termSend", terminal.modal).disabled = false;
-        $("#termInput", terminal.modal).focus();
-      } else if (data.type === "output") {
-        if (data.output) terminalAppend(data.output);
-      } else if (data.type === "error") {
-        terminalAppend(data.message || "执行失败", "term-error");
+        tab.ready = true;
+        tab.connecting = false;
+        terminalAppend(tab, `--- ${data.device} 已连接 ---`, 'term-system');
+        if (data.output) terminalAppend(tab, data.output);
+        terminalState(tab, '已连接');
+        if (terminal.active === tab && document.activeElement === tab.screen) tab.input.focus();
+      } else if (data.type === 'output' || data.type === 'error') {
+        tab.pending = false;
+        if (data.type === 'error') terminalAppend(tab, data.message || '执行失败', 'term-error');
+        else if (data.output) terminalAppend(tab, data.output);
+        terminalState(tab, tab.ready ? '已连接' : '连接失败', !tab.ready);
       } else if (data.type === "closed") {
-        terminalState("已断开", true);
+        socket.close();
       }
     };
     socket.onerror = () => {
-      if (current()) terminalState("连接失败", true);
+      if (current()) terminalAppend(tab, '连接失败，请检查设备状态后重连。', 'term-error');
     };
     socket.onclose = () => {
       if (!current()) return;
-      terminal.socket = null;
-      terminalState("已断开", true);
-      $("#termInput", terminal.modal).disabled = true;
-      $("#termSend", terminal.modal).disabled = true;
+      const reason = tab.ready ? '已断开' : '连接失败';
+      disconnect(tab);
+      terminalState(tab, reason, true);
     };
   }
 
-  function closeTerminalSocket() {
-    if (terminal.socket) {
-      try { terminal.socket.close(); } catch (err) {}
-      terminal.socket = null;
-    }
+  function disconnect(tab) {
+    tab.seq++;
+    tab.connecting = tab.ready = tab.pending = false;
+    tab.socket?.close();
+    tab.socket = null;
   }
 
   function closeTerminal() {
     terminal.generation += 1;
-    closeTerminalSocket();
+    terminal.tabs.forEach(disconnect);
+    terminal.tabs.clear();
+    terminal.active = terminal.lab = null;
+    terminal.panes = [];
+    $('#termScreens').dataset.count = '1';
+    $('#termDevices').replaceChildren();
+    $('#termScreens').replaceChildren();
     closeModal(terminal.modal.id);
   }
 
-  function sendTerminalCommand() {
-    const input = $("#termInput", terminal.modal);
+  function sendTerminalCommand(tab) {
+    const input = tab.input;
     const command = (input.value || "").trim();
-    if (!command || !terminal.socket || terminal.socket.readyState !== WebSocket.OPEN) return;
-    terminal.history.push(command);
-    terminal.historyIndex = terminal.history.length;
+    if (!command || !tab.ready || tab.pending || tab.socket?.readyState !== WebSocket.OPEN) return;
+    tab.socket.send(JSON.stringify({ type: 'command', command }));
+    tab.pending = true;
+    terminalState(tab, '执行中…');
+    if (tab.history.at(-1) !== command) tab.history.push(command);
+    if (tab.history.length > 100) tab.history.shift();
+    tab.index = tab.history.length;
+    tab.draft = '';
+    tab.screen.scrollTop = tab.screen.scrollHeight;
     input.value = "";
-    terminal.socket.send(JSON.stringify({ type: "command", command }));
+    input.focus();
   }
 
   // ---------------------------------------------------------------------

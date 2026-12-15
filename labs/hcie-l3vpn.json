@@ -1,0 +1,175 @@
+{
+  "id": "hcie-l3vpn",
+  "source": "builtin",
+  "title": "MPLS L3VPN 跨站点专线",
+  "subtitle": "5 台 AR2220，打通总部和分支，同时保持 P 路由器的公网表干净",
+  "level": "HCIE",
+  "verified": {"ok":true,"model":"AR2220","checks":31},
+  "minutes": 90,
+  "tags": ["MPLS", "L3VPN", "MP-BGP", "OSPF", "LDP"],
+  "syllabus": ["HCIE-Datacom · MPLS L3VPN，VPNv4 路由与标签转发"],
+  "intro": "运营商 AS 65000 为 BLUE 客户开通一条跨站点三层专线。两个 CE 的业务地址必须双向可达，P 只维护骨干路由和公网标签。先验证 OSPF 和 LDP，再检查 RD、RT、VPNv4 邻居和客户路由。",
+  "devices": [
+    {"name":"CE1","model":"AR2220","x":76,"y":207},
+    {"name":"PE1","model":"AR2220","x":301,"y":207},
+    {"name":"P","model":"AR2220","x":526,"y":110},
+    {"name":"PE2","model":"AR2220","x":751,"y":207},
+    {"name":"CE2","model":"AR2220","x":976,"y":207}
+  ],
+  "links": [
+    {"a":"CE1","aPort":"GE0/0/0","b":"PE1","bPort":"GE0/0/1"},
+    {"a":"PE1","aPort":"GE0/0/0","b":"P","bPort":"GE0/0/0"},
+    {"a":"P","aPort":"GE0/0/1","b":"PE2","bPort":"GE0/0/0"},
+    {"a":"PE2","aPort":"GE0/0/1","b":"CE2","bPort":"GE0/0/0"}
+  ],
+  "txttips": [
+    {"x":450,"y":60,"w":226,"text":"AS 65000   OSPF / LDP / VPNv4"},
+    {"x":338,"y":132,"w":116,"text":"10.0.12.0/30"},
+    {"x":660,"y":132,"w":116,"text":"10.0.23.0/30"},
+    {"x":157,"y":195,"w":120,"text":"172.16.1.0/30"},
+    {"x":831,"y":195,"w":120,"text":"172.16.2.0/30"},
+    {"x":38,"y":292,"w":157,"text":"192.168.10.1/32"},
+    {"x":936,"y":292,"w":157,"text":"192.168.20.1/32"},
+    {"x":469,"y":272,"w":192,"text":"BLUE   RT 65000:40"}
+  ],
+  "steps": [
+    {
+      "id":"s1","title":"规划骨干网与 LoopBack",
+      "brief":"依次命名 PE1、P、PE2。LoopBack0 分别使用 10.255.0.1、.2、.3，掩码 /32。PE1 与 P 的 GE0/0/0 分别使用 10.0.12.1、.2。P 的 GE0/0/1 与 PE2 的 GE0/0/0 分别使用 10.0.23.1、.2。两段均为 /30。",
+      "why":"同一组稳定的环回地址会用于 OSPF Router ID、MPLS LSR ID 和 PE 间的 BGP 会话。",
+      "hints":["先看端口标注，P 左侧接 0 口，右侧接 1 口。","逐台核对 display ip interface brief，骨干端口应为 up/up，环回为 /32。"],
+      "apply":{
+        "PE1":["system-view","sysname PE1","interface LoopBack0","ip address 10.255.0.1 32","quit","interface GigabitEthernet0/0/0","ip address 10.0.12.1 30","return"],
+        "P":["system-view","sysname P","interface LoopBack0","ip address 10.255.0.2 32","quit","interface GigabitEthernet0/0/0","ip address 10.0.12.2 30","quit","interface GigabitEthernet0/0/1","ip address 10.0.23.1 30","return"],
+        "PE2":["system-view","sysname PE2","interface LoopBack0","ip address 10.255.0.3 32","quit","interface GigabitEthernet0/0/0","ip address 10.0.23.2 30","return"]
+      },
+      "check":[
+        {"dev":"PE1","cmd":"display ip interface brief","expect":["LoopBack0 10.255.0.1/32 up up","GigabitEthernet0/0/0 10.0.12.1/30 up up"]},
+        {"dev":"P","cmd":"display ip interface brief","expect":["LoopBack0 10.255.0.2/32 up up","GigabitEthernet0/0/0 10.0.12.2/30 up up","GigabitEthernet0/0/1 10.0.23.1/30 up up"]},
+        {"dev":"PE2","cmd":"display ip interface brief","expect":["LoopBack0 10.255.0.3/32 up up","GigabitEthernet0/0/0 10.0.23.2/30 up up"]}
+      ]
+    },
+    {
+      "id":"s2","title":"建立 OSPF 骨干可达性",
+      "brief":"在三台骨干设备运行 OSPF 1，Router ID 取各自的 LoopBack0。只把骨干链路与三个环回口加入区域 0。要求 P 的两个邻居均为 Full，PE 通过 OSPF 学到远端 /32。",
+      "why":"VPNv4 的下一跳是远端 PE 环回地址。缺少公网可达性会使后面的邻居和标签路径都无法建立。",
+      "hints":["检查 P 上两行邻居各自的 Router ID 和状态。","area 0 下 /30 反掩码是 0.0.0.3，环回口用精确匹配。"],
+      "apply":{
+        "PE1":["system-view","ospf 1 router-id 10.255.0.1","area 0","network 10.255.0.1 0.0.0.0","network 10.0.12.0 0.0.0.3","return"],
+        "P":["system-view","ospf 1 router-id 10.255.0.2","area 0","network 10.255.0.2 0.0.0.0","network 10.0.12.0 0.0.0.3","network 10.0.23.0 0.0.0.3","return"],
+        "PE2":["system-view","ospf 1 router-id 10.255.0.3","area 0","network 10.255.0.3 0.0.0.0","network 10.0.23.0 0.0.0.3","return"]
+      },
+      "check":[
+        {"dev":"P","cmd":"display ospf peer brief","expect":["0.0.0.0 GigabitEthernet0/0/0 10.255.0.1 Full","0.0.0.0 GigabitEthernet0/0/1 10.255.0.3 Full"],"attempts":6,"retry_wait":10},
+        {"dev":"PE1","cmd":"display ip routing-table 10.255.0.3","expect":["10.255.0.3/32 OSPF","10.0.12.2"],"same_line":true,"attempts":4},
+        {"dev":"PE2","cmd":"display ip routing-table 10.255.0.1","expect":["10.255.0.1/32 OSPF","10.0.23.1"],"same_line":true,"attempts":4}
+      ]
+    },
+    {
+      "id":"s3","title":"建立两段 LDP 会话",
+      "brief":"为 PE1、P、PE2 设置各自的 LSR ID，取本机 LoopBack0 地址。全局启用 MPLS 和 LDP，再在两段骨干链路的四个接口上启用两项协议。",
+      "why":"P 应同时维护两个 LDP 邻居。CE 接入口属于客户侧，无须在这些接口运行 MPLS。",
+      "hints":["先指定 LSR ID，再进入 MPLS 和 LDP 视图。","全局 mpls 和 mpls ldp 都会进入视图，各执行一次 quit，再进入物理接口。"],
+      "apply":{
+        "PE1":["system-view","mpls lsr-id 10.255.0.1","mpls","quit","mpls ldp","quit","interface GigabitEthernet0/0/0","mpls","mpls ldp","return"],
+        "P":["system-view","mpls lsr-id 10.255.0.2","mpls","quit","mpls ldp","quit","interface GigabitEthernet0/0/0","mpls","mpls ldp","quit","interface GigabitEthernet0/0/1","mpls","mpls ldp","return"],
+        "PE2":["system-view","mpls lsr-id 10.255.0.3","mpls","quit","mpls ldp","quit","interface GigabitEthernet0/0/0","mpls","mpls ldp","return"]
+      },
+      "check":[
+        {"dev":"P","cmd":"display mpls ldp session","expect":["10.255.0.1:0 Operational","10.255.0.3:0 Operational"],"attempts":6,"retry_wait":6},
+        {"dev":"PE1","cmd":"display mpls ldp session","expect":"10.255.0.2:0 Operational"},
+        {"dev":"PE2","cmd":"display mpls ldp session","expect":"10.255.0.2:0 Operational"}
+      ]
+    },
+    {
+      "id":"s4","title":"验证到远端 PE 的公网 LSP",
+      "brief":"分别在 PE1 和 PE2 查找远端 PE 的 /32 FEC，确认下一跳与出接口。在 P 上识别到两端 PE 的隐式空标签。",
+      "why":"直连 ping 仅验证 IP 可达。跨站点转发还需要公网标签路径。出标签 3 表示下游请求次末跳弹出。",
+      "hints":["标签号由设备动态分配，按目的前缀和出接口关联。","查看 display mpls ldp lsp，查找远端 /32 对应的 NULL/数值和实际下一跳。"],
+      "apply":{"PE1":["display mpls ldp lsp"],"P":["display mpls lsp"],"PE2":["display mpls ldp lsp"]},
+      "check":[
+        {"dev":"PE1","cmd":"display mpls ldp lsp","expect":["10.255.0.3/32 NULL/","10.0.12.2 GE0/0/0"],"same_line":true,"attempts":5,"retry_wait":5},
+        {"dev":"PE2","cmd":"display mpls ldp lsp","expect":["10.255.0.1/32 NULL/","10.0.23.1 GE0/0/0"],"same_line":true,"attempts":5,"retry_wait":5},
+        {"dev":"P","cmd":"display mpls lsp","expect":["10.255.0.1/32 NULL/3 -/GE0/0/0","10.255.0.3/32 NULL/3 -/GE0/0/1"]}
+      ]
+    },
+    {
+      "id":"s5","title":"创建 BLUE 实例并绑定接入口",
+      "brief":"PE1 和 PE2 创建 BLUE IPv4 实例，RD 分别为 65000:1、65000:3，双向 RT 同为 65000:40。将各自的 GE0/0/1 绑定 BLUE，再分别配置 172.16.1.1/30、172.16.2.1/30。",
+      "why":"RD 让不同来源的前缀可以区分，RT 决定哪些实例能导入这些路由。接口绑定实例会移除原有 IP，配置顺序很重要。",
+      "hints":["建立实例的 IPv4 地址族，分别核对 RD、导出 RT、导入 RT。","先 ip binding vpn-instance BLUE 再配置接入口地址，用 display ip vpn-instance verbose BLUE 查绑定关系。"],
+      "apply":{
+        "PE1":["system-view","ip vpn-instance BLUE","ipv4-family","route-distinguisher 65000:1","vpn-target 65000:40 export-extcommunity","vpn-target 65000:40 import-extcommunity","quit","quit","interface GigabitEthernet0/0/1","ip binding vpn-instance BLUE","ip address 172.16.1.1 30","return"],
+        "PE2":["system-view","ip vpn-instance BLUE","ipv4-family","route-distinguisher 65000:3","vpn-target 65000:40 export-extcommunity","vpn-target 65000:40 import-extcommunity","quit","quit","interface GigabitEthernet0/0/1","ip binding vpn-instance BLUE","ip address 172.16.2.1 30","return"]
+      },
+      "check":[
+        {"dev":"PE1","cmd":"display ip vpn-instance verbose BLUE","expect":["Interfaces : GigabitEthernet0/0/1","Route Distinguisher : 65000:1","Export VPN Targets : 65000:40","Import VPN Targets : 65000:40"]},
+        {"dev":"PE2","cmd":"display ip vpn-instance verbose BLUE","expect":["Interfaces : GigabitEthernet0/0/1","Route Distinguisher : 65000:3","Export VPN Targets : 65000:40","Import VPN Targets : 65000:40"]},
+        {"dev":"PE1","cmd":"display current-configuration interface GigabitEthernet0/0/1","expect":["ip binding vpn-instance BLUE","ip address 172.16.1.1 255.255.255.252"]},
+        {"dev":"PE2","cmd":"display current-configuration interface GigabitEthernet0/0/1","expect":["ip binding vpn-instance BLUE","ip address 172.16.2.1 255.255.255.252"]}
+      ]
+    },
+    {
+      "id":"s6","title":"接入总部与分支的业务地址",
+      "brief":"CE1、CE2 的 GE0/0/0 使用各自接入网段的 .2/30，LoopBack0 分别为 192.168.10.1/32、192.168.20.1/32。CE 到对端业务地址的静态路由指向本地 PE。两台 PE 在 BLUE 中分别添加到本地 CE 业务地址的静态路由。",
+      "why":"先让各站点的客户路由在本地实例中生效，才能在 VPN 地址族里发布。这一步只检查本地路由。",
+      "hints":["两端各做一条 CE 出站路由和一条 PE 回程路由。","PE 侧使用 ip route-static vpn-instance BLUE，目的掩码为 255.255.255.255。"],
+      "apply":{
+        "CE1":["system-view","sysname CE1","interface LoopBack0","ip address 192.168.10.1 32","quit","interface GigabitEthernet0/0/0","ip address 172.16.1.2 30","quit","ip route-static 192.168.20.1 255.255.255.255 172.16.1.1","return"],
+        "CE2":["system-view","sysname CE2","interface LoopBack0","ip address 192.168.20.1 32","quit","interface GigabitEthernet0/0/0","ip address 172.16.2.2 30","quit","ip route-static 192.168.10.1 255.255.255.255 172.16.2.1","return"],
+        "PE1":["system-view","ip route-static vpn-instance BLUE 192.168.10.1 255.255.255.255 172.16.1.2","return"],
+        "PE2":["system-view","ip route-static vpn-instance BLUE 192.168.20.1 255.255.255.255 172.16.2.2","return"]
+      },
+      "check":[
+        {"dev":"CE1","cmd":"display ip interface brief","expect":["LoopBack0 192.168.10.1/32 up up","GigabitEthernet0/0/0 172.16.1.2/30 up up"]},
+        {"dev":"CE2","cmd":"display ip interface brief","expect":["LoopBack0 192.168.20.1/32 up up","GigabitEthernet0/0/0 172.16.2.2/30 up up"]},
+        {"dev":"CE1","cmd":"display ip routing-table 192.168.20.1","expect":["192.168.20.1/32 Static","172.16.1.1"],"same_line":true},
+        {"dev":"CE2","cmd":"display ip routing-table 192.168.10.1","expect":["192.168.10.1/32 Static","172.16.2.1"],"same_line":true},
+        {"dev":"PE1","cmd":"display ip routing-table vpn-instance BLUE 192.168.10.1","expect":["192.168.10.1/32 Static","172.16.1.2"],"same_line":true},
+        {"dev":"PE2","cmd":"display ip routing-table vpn-instance BLUE 192.168.20.1","expect":["192.168.20.1/32 Static","172.16.2.2"],"same_line":true}
+      ]
+    },
+    {
+      "id":"s7","title":"建立 PE 间的 MP-BGP 会话",
+      "brief":"两端 PE 在 AS 65000 中以 LoopBack0 为源互建 IBGP，分别指定自己的环回地址为 Router ID。两端都激活 VPNv4 地址族，等待指定对端进入 Established。",
+      "why":"公网 IPv4 邻居建立后仍要单独核实 VPNv4 地址族。只有该地址族可以携带本实验的 VPN 路由和标签。",
+      "hints":["先确认远端环回路由可达，再配置更新源。","在 ipv4-family vpnv4 中启用对端，通过 display bgp vpnv4 all peer 验证。"],
+      "apply":{
+        "PE1":["system-view","bgp 65000","router-id 10.255.0.1","peer 10.255.0.3 as-number 65000","peer 10.255.0.3 connect-interface LoopBack0","ipv4-family vpnv4","peer 10.255.0.3 enable","return"],
+        "PE2":["system-view","bgp 65000","router-id 10.255.0.3","peer 10.255.0.1 as-number 65000","peer 10.255.0.1 connect-interface LoopBack0","ipv4-family vpnv4","peer 10.255.0.1 enable","return"]
+      },
+      "check":[
+        {"dev":"PE1","cmd":"display bgp vpnv4 all peer","expect":["10.255.0.3 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"PE2","cmd":"display bgp vpnv4 all peer","expect":["10.255.0.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":8}
+      ]
+    },
+    {
+      "id":"s8","title":"交换私网路由并核对 VPN 标签",
+      "brief":"在两端 BGP 的 BLUE 实例地址族引入本地静态路由。对照 VPNv4 标签表和实例路由表，确认两端均选中远端业务前缀，下一跳为对端 PE 的 LoopBack0。",
+      "why":"内层标签用于识别客户路由，外层 LDP 标签负责跨越骨干。远端路由必须同时被 RT 导入 BLUE 并安装到转发表。",
+      "hints":["检查 import-route 的视图，它应属于 BLUE。","用 display bgp vpnv4 all routing-table label 看对端路由的出标签，再查实例路由表。"],
+      "apply":{
+        "PE1":["system-view","bgp 65000","ipv4-family vpn-instance BLUE","import-route static","return"],
+        "PE2":["system-view","bgp 65000","ipv4-family vpn-instance BLUE","import-route static","return"]
+      },
+      "check":[
+        {"dev":"PE1","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.20.1/32 IBGP","10.255.0.3"],"same_line":true,"attempts":6,"retry_wait":6},
+        {"dev":"PE2","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.10.1/32 IBGP","10.255.0.1"],"same_line":true,"attempts":6,"retry_wait":6},
+        {"dev":"PE1","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.20.1 10.255.0.3","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+        {"dev":"PE2","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.10.1 10.255.0.1","NULL/"],"same_line":true,"absent":["NULL/NULL"]}
+      ]
+    },
+    {
+      "id":"s9","title":"验收双向业务与公网隔离",
+      "brief":"两台 CE 都以 LoopBack0 为源 ping 对端业务地址，要求双向零丢包。在 P 的公网表中确认两个 PE 的环回路由都存在，同时没有客户业务和接入前缀。",
+      "why":"只发普通 ping 会使用 CE 接入口作源，而本实验只发布业务 /32。独立核对 P 公网表可以识别误把私网引入骨干的配置。",
+      "hints":["源地址和目的地址都要选客户业务环回。","检查 P 的 display ip routing-table，核对 10.255.0.1/32 和 10.255.0.3/32，排除 192.168.10、192.168.20 和 CE 互联前缀。"],
+      "apply":{"CE1":["ping -a 192.168.10.1 -c 3 192.168.20.1"],"CE2":["ping -a 192.168.20.1 -c 3 192.168.10.1"],"P":["display ip routing-table"]},
+      "check":[
+        {"dev":"CE1","cmd":"ping -a 192.168.10.1 -c 3 192.168.20.1","expect":"0.00% packet loss"},
+        {"dev":"CE2","cmd":"ping -a 192.168.20.1 -c 3 192.168.10.1","expect":"0.00% packet loss"},
+        {"dev":"P","cmd":"display ip routing-table","expect":["Routing Tables: Public","10.255.0.1/32 OSPF","10.255.0.3/32 OSPF"],"absent":["192.168.10.1/32","192.168.20.1/32","192.168.10.0/24","192.168.20.0/24","172.16.1.0/30","172.16.2.0/30"]}
+      ]
+    }
+  ]
+}

@@ -10,7 +10,7 @@ import time
 import uuid
 import zipfile
 
-from ensp_kit import ENDPOINT_MODELS, MODELS, PAGER_ERASE, WIRELESS_MODELS, port_index
+from ensp_kit import ENDPOINT_MODELS, MODELS, PAGER_ERASE, WIRELESS_MODELS, layout, port_index
 from vrp_config import build_expected, compare_config, normalize_line, parse_config
 from vrp_security import clean_command, clean_plan, resource_path, safe_id
 
@@ -26,11 +26,12 @@ CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def _ports_for(model):
+    # Native projects built here use Copper lines. Serial interfaces require
+    # different boards and cables and cannot be allocated to these links.
     if model == "AR1220":
-        return [f"GE0/0/{i}" for i in range(2)] + [f"Ethernet0/0/{i}" for i in range(8)] + \
-            [f"Serial0/0/{i}" for i in range(2)]
+        return [f"GE0/0/{i}" for i in range(2)] + [f"Ethernet0/0/{i}" for i in range(8)]
     if model == "AR2220":
-        return [f"GE0/0/{i}" for i in range(3)] + [f"Serial0/0/{i}" for i in range(2)]
+        return [f"GE0/0/{i}" for i in range(3)]
     if model == "S5700":
         return [f"GE0/0/{i}" for i in range(1, 25)]
     if model == "S3700":
@@ -100,6 +101,43 @@ def capabilities():
              "wireless": model in WIRELESS_MODELS} for model, spec in MODELS.items()]
 
 
+def interface_sample(model, output):
+    """Use physical Ethernet rows only. Missing or unrecognized rows stay unknown."""
+    ports = _ports_for(model)
+    rows = {}
+    for line in strip_terminal(output).splitlines():
+        match = re.match(r"^\s*((?:GigabitEthernet|GE|Ethernet|Eth)\d+(?:/\d+){1,2})\s+"
+                         r"(\*?down|up)(?:\(\w+\))?\s+(down|up)(?:\(\w+\))?(?:\s|$)", line, re.I)
+        if not match:
+            continue
+        interface, phy, protocol = match.groups()
+        try:
+            name = ports[port_index(model, interface)]
+        except (ValueError, IndexError):
+            continue
+        rows[name] = {"phy": phy.lower(), "protocol": protocol.lower()}
+    return rows
+
+
+def spanning_tree_sample(model, output):
+    """Read CIST physical port state, never substitute another MST instance."""
+    ports = _ports_for(model)
+    rows = {}
+    for line in strip_terminal(output).splitlines():
+        match = re.match(r"^\s*0\s+((?:GigabitEthernet|GE|Ethernet|Eth)\d+(?:/\d+){1,2})\s+"
+                         r"(ROOT|DESI(?:GNATED)?|ALTE(?:RNATE)?|BACK(?:UP)?|MAST(?:ER)?)\s+"
+                         r"(DISCARDING|LEARNING|FORWARDING|BLOCKING)(?:\s|$)", line, re.I)
+        if not match:
+            continue
+        interface, role, state = match.groups()
+        try:
+            port = ports[port_index(model, interface)]
+        except (ValueError, IndexError):
+            continue
+        rows[port] = {"role": role.upper()[:4], "stp": state.upper()}
+    return rows
+
+
 def _coord(value, default):
     try:
         value = float(value)
@@ -139,8 +177,7 @@ def validate_topology(devices, links):
             errors.append(f"{name} 的型号 {model or '空'} 不支持")
             continue
         device = {"name": name, "model": model,
-                  "x": _coord(item.get("x"), 120 + (index % 4) * 210),
-                  "y": _coord(item.get("y"), 120 + (index // 4) * 150)}
+                  "x": _coord(item.get("x"), None), "y": _coord(item.get("y"), None)}
         if model in ENDPOINT_MODELS:
             default = "0.0.0.0" if model in WIRELESS_MODELS else ""
             ip = str(item.get("ip") or default).strip()
@@ -148,7 +185,7 @@ def validate_topology(devices, links):
             gateway = str(item.get("gateway") or default).strip()
             try:
                 ipaddress.IPv4Address(ip)
-                ipaddress.IPv4Network("0.0.0.0/" + mask)
+                mask = str(ipaddress.IPv4Network("0.0.0.0/" + mask).netmask)
                 ipaddress.IPv4Address(gateway)
             except (ipaddress.AddressValueError, ipaddress.NetmaskValueError, ValueError):
                 errors.append(f"{name} 的 IP、掩码或网关无效")
@@ -169,6 +206,8 @@ def validate_topology(devices, links):
         by_name[name] = device
         cleaned_devices.append(device)
 
+    # Reserve all explicit choices first, even if the user put an automatic
+    # link earlier in the file. Port aliases refer to the same native index.
     cleaned_links = []
     for index, item in enumerate(links):
         if not isinstance(item, dict):
@@ -182,37 +221,117 @@ def validate_topology(devices, links):
             errors.append(f"第 {index + 1} 条链路不能连接设备自身")
             continue
         link = {"a": a, "b": b}
+        cleaned_links.append(link)
         for side, port_key in (("a", "aPort"), ("b", "bPort")):
             dev_name = link[side]
             model = by_name[dev_name]["model"]
-            requested = str(item.get(port_key) or "").strip()
+            raw = item.get(port_key)
+            if raw is None or raw == "":
+                continue
+            requested = str(raw).strip()
             try:
-                port_index_value = port_index(model, requested) if requested else None
+                if type(raw) is int and 0 <= raw < len(_ports_for(model)):
+                    requested = _ports_for(model)[raw]
+                port_index_value = port_index(model, requested)
             except ValueError:
                 errors.append(f"{dev_name} 没有接口 {requested}")
                 continue
+            if requested.lower().startswith('serial'):
+                errors.append(f"{dev_name} 的 {requested} 是串行接口，铜缆需要以太网接口")
+                continue
             used = used_ports.setdefault(dev_name, set())
-            if port_index_value is not None and port_index_value in used:
+            if port_index_value in used:
                 errors.append(f"{dev_name} 的接口 {requested} 已被占用")
                 continue
-            if port_index_value is None:
-                for candidate in _ports_for(model):
-                    candidate_index = port_index(model, candidate)
-                    if candidate_index not in used:
-                        requested = candidate
-                        port_index_value = candidate_index
-                        break
-                if port_index_value is None:
-                    errors.append(f"{dev_name} 没有空闲接口")
-                    continue
             used.add(port_index_value)
             link[port_key] = requested
-        if "aPort" in link and "bPort" in link:
-            cleaned_links.append(link)
-
-    if not errors and len(cleaned_devices) != len(devices):
-        errors.append("有设备未能完成校验")
+    if errors:
+        return cleaned_devices, [], errors[:20]
+    for link in cleaned_links:
+        for side in ("a", "b"):
+            key = side + "Port"
+            if key in link:
+                continue
+            name = link[side]
+            model = by_name[name]["model"]
+            used = used_ports.setdefault(name, set())
+            for candidate in _ports_for(model):
+                index = port_index(model, candidate)
+                if index not in used:
+                    used.add(index)
+                    link[key] = candidate
+                    break
+            else:
+                errors.append(f"{name} 没有空闲以太网接口")
+    layout(cleaned_devices, cleaned_links)
     return cleaned_devices, cleaned_links, errors[:20]
+
+
+def inspect_topology(devices, links):
+    """Return actionable design findings separately from hard validation errors."""
+    cleaned_devices, cleaned_links, errors = validate_topology(devices, links)
+    if errors:
+        return {"ok": False, "errors": errors, "warnings": [], "devices": [], "links": [],
+                "summary": {"devices": len(devices) if isinstance(devices, list) else 0,
+                            "links": len(links) if isinstance(links, list) else 0,
+                            "ports": 0, "spare_ports": 0, "components": 0}}
+
+    names = [device["name"] for device in cleaned_devices if device["model"] not in WIRELESS_MODELS]
+    parent = {name: name for name in names}
+
+    def root(name):
+        while parent[name] != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    for link in cleaned_links:
+        a, b = root(link["a"]), root(link["b"])
+        if a != b:
+            parent[b] = a
+    components = len({root(name) for name in names}) if names else 0
+    incidence = {name: 0 for name in names}
+    for link in cleaned_links:
+        incidence[link["a"]] += 1
+        incidence[link["b"]] += 1
+    endpoints = {item["name"] for item in cleaned_devices
+                 if item["model"] in ENDPOINT_MODELS and item["model"] not in WIRELESS_MODELS}
+    addresses = {}
+    warnings = []
+    for device in cleaned_devices:
+        address = device.get("ip", "")
+        if address and address != "0.0.0.0":
+            addresses.setdefault(address, []).append(device["name"])
+        gateway = device.get("gateway", "")
+        mask = device.get("mask", "")
+        if address and address != "0.0.0.0" and gateway and gateway != "0.0.0.0":
+            try:
+                if ipaddress.IPv4Interface(f"{address}/{mask}").network \
+                        != ipaddress.IPv4Interface(f"{gateway}/{mask}").network:
+                    warnings.append({"code": "gateway-outside-subnet", "devices": [device["name"]],
+                                     "message": f"{device['name']} 的网关 {gateway} 不在本机网段内。"})
+            except ValueError:
+                pass
+        if device["name"] in endpoints and not incidence[device["name"]]:
+            warnings.append({"code": "unconnected-endpoint", "devices": [device["name"]],
+                             "message": f"{device['name']} 还没有接入任何有线链路。"})
+    for address, owners in addresses.items():
+        if len(owners) > 1:
+            warnings.append({"code": "duplicate-address", "devices": owners,
+                             "message": f"{address} 同时分配给 {', '.join(owners)}。"})
+    if components > 1:
+        groups = {}
+        for name in names:
+            groups.setdefault(root(name), []).append(name)
+        isolated = next((group for group in groups.values() if len(group) == 1), None)
+        warnings.append({"code": "disconnected-topology", "devices": isolated or [],
+                         "message": f"拓扑分成 {components} 个独立部分，有线链路不能跨部分通信。"})
+    spare = sum(len(_ports_for(d["model"])) for d in cleaned_devices) - 2 * len(cleaned_links)
+    return {"ok": True, "errors": [], "warnings": warnings,
+            "devices": cleaned_devices, "links": cleaned_links,
+            "summary": {"devices": len(cleaned_devices), "links": len(cleaned_links),
+                        "ports": len(cleaned_links) * 2, "spare_ports": spare,
+                        "components": components}}
 
 
 def _text(value, limit):
@@ -269,7 +388,7 @@ def build_sandbox_lab(payload, existing=None):
     return lab
 
 
-def _sanitize_checks(items, names):
+def sanitize_checks(items, names):
     if items is None:
         return []
     if not isinstance(items, list) or len(items) > 30:
@@ -283,20 +402,28 @@ def _sanitize_checks(items, names):
             raise ValueError(f"检查点引用了不存在的设备 {dev}")
         cmd = clean_command(item.get("cmd"), read_only=True)
         clean = {"dev": dev, "cmd": cmd}
-        if "expect" in item:
-            exp = item["expect"]
-            if isinstance(exp, list):
-                clean["expect"] = [_text(x, 500) for x in exp if str(x)]
-            else:
-                clean["expect"] = _text(exp, 1000)
-        elif "expect_any" in item:
-            if not isinstance(item["expect_any"], list):
-                raise ValueError("expect_any 必须是数组")
-            clean["expect_any"] = [_text(x, 500) for x in item["expect_any"] if str(x)]
+        if ("expect" in item) == ("expect_any" in item):
+            raise ValueError("检查点须提供 expect 或 expect_any 中的一项")
+        key = "expect" if "expect" in item else "expect_any"
+        values = item[key]
+        if isinstance(values, list):
+            if not 1 <= len(values) <= 30 or not all(isinstance(x, str) and x.strip() and len(x) <= 500 for x in values):
+                raise ValueError(f"{key} 须为非空字符串数组")
+            clean[key] = [x.strip() for x in values]
+        elif key == "expect" and isinstance(values, str) and values.strip() and len(values) <= 1000:
+            clean[key] = values.strip()
         else:
-            raise ValueError("检查点缺 expect")
-        if not clean.get("expect") and not clean.get("expect_any"):
-            raise ValueError("检查点期望值为空")
+            raise ValueError(f"{key} 的期望值为空或格式无效")
+        if "same_line" in item:
+            if not isinstance(item["same_line"], bool) or "expect" not in clean:
+                raise ValueError("same_line 只能与 expect 配合使用，且须为布尔值")
+            clean["same_line"] = item["same_line"]
+        if "absent" in item:
+            values = item["absent"]
+            if ("expect" not in clean or not isinstance(values, list) or not 1 <= len(values) <= 30
+                    or not all(isinstance(x, str) and x.strip() and len(x) <= 500 for x in values)):
+                raise ValueError("absent 须为非空字符串数组，并配合 expect 核对正向结果")
+            clean["absent"] = [x.strip() for x in values]
         for key, low, high in (("timeout", 1, 300), ("attempts", 1, 6), ("retry_wait", 0, 15)):
             if key in item:
                 clean[key] = _bounded_int(item[key], 3, low, high)
@@ -325,11 +452,20 @@ def _sanitize_steps(steps, names):
             "brief": _text(step.get("brief"), 2000),
             "why": _text(step.get("why"), 3000),
             "hints": [_text(x, 5000) for x in (step.get("hints") or []) if str(x)][:10],
-            "check": _sanitize_checks(step.get("check"), names),
-            "keep": _sanitize_checks(step.get("keep"), names),
+            "check": sanitize_checks(step.get("check"), names),
+            "keep": sanitize_checks(step.get("keep"), names),
             "apply": _sanitize_plan(step.get("apply"), names),
         }
+        if step.get("transient") is True:
+            clean["transient"] = True
+        if "points" in step:
+            if type(step["points"]) is not int or not 1 <= step["points"] <= 100:
+                raise ValueError("步骤分值必须是 1 到 100 的整数")
+            clean["points"] = step["points"]
         out.append(clean)
+    if any("points" in s for s in out) and (not all("points" in s for s in out)
+                                           or sum(s["points"] for s in out) != 100):
+        raise ValueError("请为每一步设置分值，合计应为 100 分")
     return out
 
 
@@ -354,6 +490,7 @@ def sanitize_import_lab(data):
         "links": links,
         "steps": steps,
         "mode": ("troubleshoot" if data.get("mode") == "troubleshoot" else
+                 "timed" if data.get("mode") == "timed" else
                  "sandbox" if data.get("sandbox") or data.get("mode") == "sandbox" else ""),
         "variant_id": _text(data.get("variant_id"), 80),
         "variant_title": _text(data.get("variant_title"), 120),
@@ -368,6 +505,10 @@ def sanitize_import_lab(data):
             lab["inject"] = _sanitize_plan(data.get("inject"), names)
         except ValueError as exc:
             raise ValueError("故障注入配置无效：" + str(exc))
+        if data.get("verify_baseline") is True:
+            if not lab["base"] or not lab["inject"] or not steps[-1]["check"] or not steps[-1]["keep"]:
+                raise ValueError("布置故障前需提供基础配置、故障命令及末步的业务和保护检查")
+            lab["verify_baseline"] = True
     return lab
 
 
@@ -642,7 +783,7 @@ VIEW_HEADER_RE = re.compile(
     r"traffic\s+(?:classifier|behavior|policy)\s+\S+|qos\s+policy\s+\S+)(?:\s|$)",
     re.I,
 )
-EXACT_VIEW_HEADERS = {"mpls", "segment-routing", "wlan"}
+EXACT_VIEW_HEADERS = {"segment-routing", "wlan"}
 RESTORE_SKIP_RE = re.compile(
     r"^(?:\[[A-Z0-9]{6,}\]|board\s+add\b|portal\s+local-server\s+load\b|"
     r"drop\s+illegal-mac\b|set\s+cpu-usage\b)", re.I)
@@ -701,7 +842,7 @@ def _config_entries(config_text, skipped=None):
         if not value:
             continue
         if value == "#":
-            entries.append(("break", None, None))
+            entries.append(("break", indentation, None))
             skip_ui_indent = None
             continue
         if skip_ui_indent is not None:
@@ -735,18 +876,19 @@ def config_command_report(config_text):
     commands = []
     levels = []
 
-    def close_levels():
-        while levels:
+    def close_levels(indent=0):
+        while levels and levels[-1] >= indent:
             commands.append("quit")
             levels.pop()
 
     for index, (kind, indentation, value) in enumerate(entries):
+        indentation = max(0, indentation - base_indent)
         if kind == "break":
-            close_levels()
-            if commands and commands[-1] not in ("return", "system-view"):
+            # BGP 的缩进分隔符只结束当前地址族，后续地址族仍属于同一 AS。
+            close_levels(indentation)
+            if not levels and commands and commands[-1] not in ("return", "system-view"):
                 commands.extend(["return", "system-view"])
             continue
-        indentation -= base_indent
         next_indent = None
         for next_index in range(index + 1, len(entries)):
             next_kind, next_value, _ = entries[next_index]
@@ -754,14 +896,11 @@ def config_command_report(config_text):
                 break
             next_indent = next_value - base_indent
             break
-        is_view = value.lower() in EXACT_VIEW_HEADERS or bool(VIEW_HEADER_RE.match(value)) or (
-            next_indent is not None and next_indent > indentation)
-        if indentation == 0:
-            close_levels()
-        else:
-            while levels and indentation <= levels[-1]:
-                commands.append("quit")
-                levels.pop()
+        # 全局 mpls、mpls ldp 会进入子视图，同样的接口命令则不会。
+        is_view = (value.lower() in EXACT_VIEW_HEADERS or bool(VIEW_HEADER_RE.match(value))
+                   or (not indentation and value.lower() in ("mpls", "mpls ldp"))
+                   or (next_indent is not None and next_indent > indentation))
+        close_levels(indentation)
         commands.append(value)
         if is_view:
             levels.append(indentation)

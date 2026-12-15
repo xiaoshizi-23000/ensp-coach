@@ -8,7 +8,7 @@
     "STP",
     "根桥"
   ],
-  "intro": "三台 S5700 连成三角环，开启 RSTP 后把 SW2 的优先级调到最低让它当根桥，最后用 display stp 确认 SW2 上两个口都是 ROOT、非根桥上一个口是 ROOT 另一个是 ALTERNATE。",
+  "intro": "三台 S5700 组成三角环。设置桥优先级，让 SW2 当选根桥，再从六个接口的角色和状态解释为什么 SW1 与 SW3 的直连线两端都 UP，流量却要经过 SW2。",
   "devices": [
     {
       "name": "SW1",
@@ -98,8 +98,8 @@
     {
       "id": "s2",
       "title": "给互联接口加描述",
-      "brief": "三个互联口都加 description，标明对端设备。",
-      "why": "环网里接口多，description 是现场唯一能直接看出这条线连到哪的依据，出问题不用翻拓扑图。",
+      "brief": "给三条链路两端的六个接口设置 description，格式为 to-对端设备名。",
+      "why": "接口描述便于核对物理接线。后面比较相同链路两端的端口角色时，可以用它确定对端。",
       "hints": [
         "进接口视图用 interface GigabitEthernet0/0/x，description 后面跟文字。",
         "SW1 的 GE0/0/1 连 SW2、GE0/0/2 连 SW3，SW2 的 GE0/0/2 连 SW3。",
@@ -108,17 +108,32 @@
       "check": [
         {
           "dev": "SW1",
-          "cmd": "display interface description | include GE0/0/1",
+          "cmd": "display interface description | include GE0/0/1[ ]",
           "expect": "to-SW2"
         },
         {
+          "dev": "SW1",
+          "cmd": "display interface description | include GE0/0/2[ ]",
+          "expect": "to-SW3"
+        },
+        {
           "dev": "SW2",
-          "cmd": "display interface description | include GE0/0/2",
+          "cmd": "display interface description | include GE0/0/1[ ]",
+          "expect": "to-SW1"
+        },
+        {
+          "dev": "SW2",
+          "cmd": "display interface description | include GE0/0/2[ ]",
           "expect": "to-SW3"
         },
         {
           "dev": "SW3",
-          "cmd": "display interface description | include GE0/0/2",
+          "cmd": "display interface description | include GE0/0/1[ ]",
+          "expect": "to-SW2"
+        },
+        {
+          "dev": "SW3",
+          "cmd": "display interface description | include GE0/0/2[ ]",
           "expect": "to-SW1"
         }
       ],
@@ -158,43 +173,46 @@
     {
       "id": "s3",
       "title": "三台交换机开启 RSTP",
-      "brief": "全局把生成树模式改成 rstp。",
-      "why": "S5700 默认跑 MSTP，不显式切到 RSTP 的话端口角色和收敛行为跟实验目标对不上，现场做 RSTP 一定要先确认模式。",
+      "brief": "在三台交换机的系统视图启用生成树并切换到 RSTP。",
+      "why": "这套 S5700 镜像的默认模式为 MSTP。用 display stp 的全局信息确认每台设备实际运行的模式。",
       "hints": [
         "生成树模式是全局命令，在系统视图下敲。",
-        "stp mode rstp 一条命令搞定，三台都要配。",
-        "SW1：\nsystem-view\nstp mode rstp\nreturn\n\nSW2、SW3 同样执行 stp mode rstp。"
+        "三台都执行 stp enable 和 stp mode rstp，再看 CIST Global Info 这一行。",
+        "在 SW1、SW2 和 SW3 上分别执行下列命令。\nsystem-view\nstp enable\nstp mode rstp\nreturn\ndisplay stp | include CIST Global Info"
       ],
       "check": [
         {
           "dev": "SW1",
-          "cmd": "display stp | include Mode",
-          "expect": "Mode : RSTP"
+          "cmd": "display stp | include CIST Global Info",
+          "expect_any": ["Mode RSTP", "Mode : RSTP"]
         },
         {
           "dev": "SW2",
-          "cmd": "display stp | include Mode",
-          "expect": "Mode : RSTP"
+          "cmd": "display stp | include CIST Global Info",
+          "expect_any": ["Mode RSTP", "Mode : RSTP"]
         },
         {
           "dev": "SW3",
-          "cmd": "display stp | include Mode",
-          "expect": "Mode : RSTP"
+          "cmd": "display stp | include CIST Global Info",
+          "expect_any": ["Mode RSTP", "Mode : RSTP"]
         }
       ],
       "apply": {
         "SW1": [
           "system-view",
+          "stp enable",
           "stp mode rstp",
           "return"
         ],
         "SW2": [
           "system-view",
+          "stp enable",
           "stp mode rstp",
           "return"
         ],
         "SW3": [
           "system-view",
+          "stp enable",
           "stp mode rstp",
           "return"
         ]
@@ -202,103 +220,118 @@
     },
     {
       "id": "s4",
-      "title": "观察默认根桥是谁",
-      "brief": "在 SW1 上看当前根桥 ID，确认默认按 MAC 选出来的根。",
-      "why": "先看默认状态，后面改优先级之后才有对比，不然你不知道根桥到底有没有被抢过来。",
+      "title": "读出当前根桥 ID 和路径开销",
+      "brief": "在 SW1 上记录 CIST Root/ERPC，比较三台设备的 CIST Bridge，找出谁是当前根桥。",
+      "why": "桥 ID 先比较优先级，再比较 MAC 地址，数值小的胜出。新建工程时三台设备的默认优先级相同，MAC 地址可能随搭建变化。",
       "hints": [
-        "display stp 输出里找 CIST Root/ERPC 那一行，根桥 ID 就在里面。",
-        "display stp 看 CIST Root/ERPC 和 CIST Bridge 两行。",
-        "display stp"
+        "CIST Bridge 是本机桥 ID，CIST Root/ERPC 显示根桥 ID 和到根的开销。",
+        "根桥的本机桥 ID 等于根桥 ID，根路径开销为 0。",
+        "三台都执行 display stp | include CIST，对照 Bridge、Root/ERPC 和 RootPortId。"
       ],
       "check": [
         {
           "dev": "SW1",
           "cmd": "display stp | include CIST Root/ERPC",
-          "expect": "CIST Root/ERPC"
+          "expect": ["CIST Root/ERPC :", " / "]
         }
       ],
       "apply": {
-        "SW1": [
-          "display stp"
-        ]
+        "SW1": ["display stp | include CIST"],
+        "SW2": ["display stp | include CIST"],
+        "SW3": ["display stp | include CIST"]
       }
     },
     {
       "id": "s5",
-      "title": "把 SW2 优先级调到最低",
-      "brief": "SW2 上执行 stp root primary，让它成为根桥。",
-      "why": "根桥选举先比优先级再比 MAC，stp root primary 会把优先级直接压到 0，比手工敲 4096 更稳，现场推根桥都这么干。",
+      "title": "规划三台桥的优先级",
+      "brief": "指定 SW2 为主根桥，SW1 优先级为 4096，SW3 为 8192。",
+      "why": "stp root primary 将 SW2 的优先级设为 0。SW1 和 SW3 到根的开销相同，SW1 的桥 ID 更小，会在两者的直连网段赢得指定端口。",
       "hints": [
-        "根桥是全局属性，在系统视图下配。",
-        "stp root primary 一条命令，SW2 执行即可。",
-        "SW2：\nsystem-view\nstp root primary\nreturn"
+        "桥优先级在系统视图设置，取值为 4096 的整数倍。",
+        "在 SW2 执行 stp root primary，在 SW1 和 SW3 分别用 stp priority 设置不同优先级。",
+        "SW2\nsystem-view\nstp root primary\nreturn\n\nSW1\nsystem-view\nstp priority 4096\nreturn\n\nSW3\nsystem-view\nstp priority 8192\nreturn"
       ],
       "check": [
         {
           "dev": "SW2",
-          "cmd": "display stp | include CIST Bridge",
-          "expect": "0        ."
+          "cmd": "display current-configuration | include stp instance",
+          "expect": "stp instance 0 root primary"
+        },
+        {
+          "dev": "SW1",
+          "cmd": "display current-configuration | include stp instance",
+          "expect": "stp instance 0 priority 4096"
+        },
+        {
+          "dev": "SW3",
+          "cmd": "display current-configuration | include stp instance",
+          "expect": "stp instance 0 priority 8192"
         }
       ],
       "apply": {
-        "SW2": [
-          "system-view",
-          "stp root primary",
-          "return"
-        ]
+        "SW2": ["system-view", "stp root primary", "return"],
+        "SW1": ["system-view", "stp priority 4096", "return"],
+        "SW3": ["system-view", "stp priority 8192", "return"]
       }
     },
     {
       "id": "s6",
       "title": "确认 SW2 已成根桥",
-      "brief": "在 SW1 和 SW3 上看根桥 ID 是否变成 SW2 的桥 ID。",
-      "why": "根桥不是自己说了算，要在非根桥上看到根桥 ID 指向 SW2 才算选举生效。",
+      "brief": "核对 SW2 的根端口 ID 为 0.0，SW1 和 SW3 通过 GE0/0/1 到达同一根桥。",
+      "why": "根桥没有根端口。只有 SW2 自认是根还不能说明整网已收敛，还要比对另外两台设备看到的根桥 ID。",
       "hints": [
         "display stp 里 CIST Root/ERPC 那一行的根桥 ID 应该和 SW2 的 CIST Bridge 一致。",
-        "分别在三台设备上 display stp，对比 CIST Root 和 CIST Bridge。",
-        "SW1：\ndisplay stp | include CIST Root/ERPC\n\nSW3：\ndisplay stp | include CIST Root/ERPC"
+        "SW2 的 CIST RootPortId 为 0.0。另两台默认端口优先级为 128，1 号根端口显示 128.1。",
+        "分别执行 display stp | include CIST。三台的 CIST Root/ERPC 都应指向 SW2 的桥 ID，优先级为 0。"
       ],
       "check": [
         {
+          "dev": "SW2",
+          "cmd": "display stp | include CIST",
+          "expect": ["CIST Bridge :0 .", "CIST RootPortId :0.0"],
+          "attempts": 4, "retry_wait": 3
+        },
+        {
           "dev": "SW1",
-          "cmd": "display stp | include CIST Root/ERPC",
-          "expect": "CIST Root/ERPC"
+          "cmd": "display stp | include CIST",
+          "expect": ["CIST Root/ERPC :0 .", "CIST RootPortId :128.1"],
+          "attempts": 4, "retry_wait": 3
         },
         {
           "dev": "SW3",
-          "cmd": "display stp | include CIST Root/ERPC",
-          "expect": "CIST Root/ERPC"
+          "cmd": "display stp | include CIST",
+          "expect": ["CIST Root/ERPC :0 .", "CIST RootPortId :128.1"],
+          "attempts": 4, "retry_wait": 3
         }
       ],
       "apply": {
-        "SW1": [
-          "display stp"
-        ],
-        "SW3": [
-          "display stp"
-        ]
+        "SW1": ["display stp | include CIST"],
+        "SW2": ["display stp | include CIST"],
+        "SW3": ["display stp | include CIST"]
       }
     },
     {
       "id": "s7",
-      "title": "看 SW2 两个口的端口角色",
-      "brief": "SW2 作为根桥，两个互联口都应该是 ROOT 角色。",
-      "why": "根桥所有端口都是指定口，但 RSTP 里根桥上看到的角色是 ROOT，这是判断根桥是否正常工作的直接证据。",
+      "title": "确认根桥 SW2 的两个指定端口",
+      "brief": "确认 SW2 的 GE0/0/1 和 GE0/0/2 均为 DESI，状态为 FORWARDING。",
+      "why": "根端口用于到达根桥，根桥自身没有根端口。SW2 在这两个网段到根的开销都是 0，因此两个互联口都成为指定端口。",
       "hints": [
         "display stp interface GigabitEthernet0/0/1 看单个口，或者 display stp brief 看全部。",
-        "display stp brief 输出里 Port Role 列，ROOT 就是根端口。",
+        "Role 列中的 DESI 表示 Designated，即指定端口。再看相同行的 STP State 列。",
         "SW2：\ndisplay stp brief"
       ],
       "check": [
         {
           "dev": "SW2",
-          "cmd": "display stp brief | include GE0/0/1",
-          "expect": "ROOT"
+          "cmd": "display stp brief | include 0/0/1[ ]",
+          "expect": ["DESI", "FORWARDING"],
+          "attempts": 6, "retry_wait": 5
         },
         {
           "dev": "SW2",
-          "cmd": "display stp brief | include GE0/0/2",
-          "expect": "ROOT"
+          "cmd": "display stp brief | include 0/0/2[ ]",
+          "expect": ["DESI", "FORWARDING"],
+          "attempts": 6, "retry_wait": 5
         }
       ],
       "apply": {
@@ -309,34 +342,38 @@
     },
     {
       "id": "s8",
-      "title": "看非根桥的 ROOT 和 ALTERNATE",
-      "brief": "SW1 和 SW3 上各有一个 ROOT 口和一个 ALTERNATE 口。",
-      "why": "三角环必须断一个口防环，RSTP 把被阻塞的口标成 ALTERNATE，它随时能顶上 ROOT 口，这就是 RSTP 快速收敛的底气。",
+      "title": "找出两个根端口和一个备用端口",
+      "brief": "SW1 和 SW3 的 GE0/0/1 都应为 ROOT。对比两侧的 GE0/0/2，解释哪一端会丢弃数据帧。",
+      "why": "两台交换机都从 1 号口直达 SW2。在两者的直连网段，SW1 因桥 ID 较小赢得指定端口，SW3 的 2 号口成为备用端口，避免形成二层环路。",
       "hints": [
-        "display stp brief 看 Port Role 列，ROOT 和 ALTERNATE 各一个。",
-        "SW1 和 SW3 分别 display stp brief，找 ROOT 和 ALTERNATE。",
+        "先找两台设备直连 SW2 的根端口，再看剩下的网段。",
+        "SW1 的 2 号口应为 DESI/FORWARDING，SW3 的 2 号口应为 ALTE/DISCARDING。ALTE 是 Alternate 的缩写。",
         "SW1：\ndisplay stp brief\n\nSW3：\ndisplay stp brief"
       ],
       "check": [
         {
           "dev": "SW1",
-          "cmd": "display stp brief | include ROOT",
-          "expect": "ROOT"
+          "cmd": "display stp brief | include 0/0/1[ ]",
+          "expect": ["ROOT", "FORWARDING"],
+          "attempts": 6, "retry_wait": 5
         },
         {
           "dev": "SW1",
-          "cmd": "display stp brief | include ALTERNATE",
-          "expect": "ALTERNATE"
+          "cmd": "display stp brief | include 0/0/2[ ]",
+          "expect": ["DESI", "FORWARDING"],
+          "attempts": 6, "retry_wait": 5
         },
         {
           "dev": "SW3",
-          "cmd": "display stp brief | include ROOT",
-          "expect": "ROOT"
+          "cmd": "display stp brief | include 0/0/1[ ]",
+          "expect": ["ROOT", "FORWARDING"],
+          "attempts": 6, "retry_wait": 5
         },
         {
           "dev": "SW3",
-          "cmd": "display stp brief | include ALTERNATE",
-          "expect": "ALTERNATE"
+          "cmd": "display stp brief | include 0/0/2[ ]",
+          "expect": ["ALTE", "DISCARDING"],
+          "attempts": 6, "retry_wait": 5
         }
       ],
       "apply": {
@@ -350,48 +387,48 @@
     },
     {
       "id": "s9",
-      "title": "验证环网收敛状态",
-      "brief": "确认三台设备 STP 状态都是 forwarding，没有异常。",
-      "why": "端口角色对了还要确认状态是 forwarding，否则可能是协商卡住，现场排障最后一步一定看状态。",
+      "title": "分辨物理断线与生成树阻塞",
+      "brief": "在 SW1 和 SW3 的 GE0/0/2 上分别核对物理、协议和生成树状态，再从拓扑监测查看收敛后的路径。",
+      "why": "这条直连线两端均为 UP/UP，但 SW3 的备用端口不转发普通数据帧。正常收敛时三角环中五个端口转发、一个端口丢弃。",
       "hints": [
-        "display stp brief 里 STP State 列应该是 FORWARDING，ALTERNATE 口是 DISCARDING。",
-        "三台都 display stp brief，逐口看 STP State。",
-        "SW1：\ndisplay stp brief\n\nSW2：\ndisplay stp brief\n\nSW3：\ndisplay stp brief"
+        "对照 display interface brief 的 PHY、Protocol 两列和 display stp brief 的 STP State 列。",
+        "在「监测」中采集全图，查看 SW1 到 SW3 的路径，开启「避开已测异常」后应经过 SW2。",
+        "在 SW1、SW3 上分别执行下列命令，确认两端均 up/up，生成树状态分别为 FORWARDING 和 DISCARDING。\ndisplay interface brief | include 0/0/2[ ]\ndisplay stp brief | include 0/0/2[ ]"
       ],
       "check": [
         {
           "dev": "SW1",
-          "cmd": "display stp brief | include FORWARDING",
-          "expect": "FORWARDING"
-        },
-        {
-          "dev": "SW2",
-          "cmd": "display stp brief | include FORWARDING",
-          "expect": "FORWARDING"
+          "cmd": "display interface brief | include 0/0/2[ ]",
+          "expect": "0/0/2 up up"
         },
         {
           "dev": "SW3",
-          "cmd": "display stp brief | include FORWARDING",
-          "expect": "FORWARDING"
+          "cmd": "display interface brief | include 0/0/2[ ]",
+          "expect": "0/0/2 up up"
+        },
+        {
+          "dev": "SW1",
+          "cmd": "display stp brief | include 0/0/2[ ]",
+          "expect": ["DESI", "FORWARDING"],
+          "attempts": 6, "retry_wait": 5
+        },
+        {
+          "dev": "SW3",
+          "cmd": "display stp brief | include 0/0/2[ ]",
+          "expect": ["ALTE", "DISCARDING"],
+          "attempts": 6, "retry_wait": 5
         }
       ],
       "apply": {
-        "SW1": [
-          "display stp brief"
-        ],
-        "SW2": [
-          "display stp brief"
-        ],
-        "SW3": [
-          "display stp brief"
-        ]
+        "SW1": ["display interface brief | include 0/0/2[ ]", "display stp brief"],
+        "SW3": ["display interface brief | include 0/0/2[ ]", "display stp brief"]
       }
     }
   ],
   "id": "rstp",
   "source": "builtin",
   "txttips": [],
-  "brief": "三台交换机连成三角环网跑 RSTP，把 SW2 设成根桥，然后看端口角色是不是 ROOT 和 ALTERNATE",
+  "brief": "为三台交换机规划 RSTP 优先级，让 SW2 成为根桥，验证指定端口、根端口和备用端口的转发状态。",
   "syllabus": [
     "HCIA-Datacom 3.2 RSTP",
     "HCIP-Datacom 交换核心知识"

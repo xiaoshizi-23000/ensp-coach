@@ -25,7 +25,7 @@
     {
       "name": "PC1",
       "model": "PC",
-      "x": 350,
+      "x": 200,
       "y": 420,
       "ip": "192.168.10.10",
       "mask": "255.255.255.0",
@@ -34,15 +34,15 @@
   ],
   "links": [
     {
-      "a": "PC1",
-      "aPort": "GE0/0/0",
-      "b": "SW1",
-      "bPort": "GE0/0/1"
+      "a": "SW1",
+      "aPort": "GE0/0/2",
+      "b": "SW2",
+      "bPort": "GE0/0/2"
     },
     {
       "a": "PC1",
       "aPort": "GE0/0/0",
-      "b": "SW2",
+      "b": "SW1",
       "bPort": "GE0/0/1"
     }
   ],
@@ -88,24 +88,29 @@
     },
     {
       "id": "s2",
-      "title": "把接 PC 的接口划进 VLAN10",
-      "brief": "SW1 和 SW2 的 GE0/0/1 都配成 access，划入 VLAN10，并加 description。",
-      "why": "PC 接的是 access 口，不打标签直接进 VLAN10；description 方便现场排线时认口。",
+      "title": "接入 PC 并打通备份链路",
+      "brief": "PC1 接 SW1 的 GE0/0/1，两台交换机通过各自的 GE0/0/2 互联。将这三个接口加入 VLAN10。",
+      "why": "两台交换机需要在同一广播域内交换 VRRP 通告。这里演练的是网关角色切换，PC1 的接入链路仍依赖 SW1。",
       "hints": [
-        "进接口视图，port link-type access，再 port default vlan 10。",
-        "interface GigabitEthernet0/0/1 → port link-type access → port default vlan 10。",
-        "SW1：\nsystem-view\ninterface GigabitEthernet0/0/1\ndescription to-PC1\nport link-type access\nport default vlan 10\nquit\nreturn\n\nSW2 同样操作。"
+        "先看 PC1 接在哪台交换机，再找两台交换机的互联口。",
+        "本例互联只需要承载 VLAN10，可以在两端使用相同的 Access VLAN。",
+        "SW1：\nsystem-view\ninterface GigabitEthernet0/0/1\ndescription to-PC1\nport link-type access\nport default vlan 10\nquit\ninterface GigabitEthernet0/0/2\ndescription peer-link\nport link-type access\nport default vlan 10\nquit\nreturn\n\nSW2：\nsystem-view\ninterface GigabitEthernet0/0/2\ndescription peer-link\nport link-type access\nport default vlan 10\nquit\nreturn"
       ],
       "check": [
         {
           "dev": "SW1",
-          "cmd": "display vlan 10",
-          "expect": "UT:GE0/0/1(U)"
+          "cmd": "display current-configuration interface GigabitEthernet0/0/1",
+          "expect": "port default vlan 10"
+        },
+        {
+          "dev": "SW1",
+          "cmd": "display current-configuration interface GigabitEthernet0/0/2",
+          "expect": "port default vlan 10"
         },
         {
           "dev": "SW2",
-          "cmd": "display vlan 10",
-          "expect": "UT:GE0/0/1(U)"
+          "cmd": "display current-configuration interface GigabitEthernet0/0/2",
+          "expect": "port default vlan 10"
         }
       ],
       "apply": {
@@ -116,12 +121,17 @@
           "port link-type access",
           "port default vlan 10",
           "quit",
+          "interface GigabitEthernet0/0/2",
+          "description peer-link",
+          "port link-type access",
+          "port default vlan 10",
+          "quit",
           "return"
         ],
         "SW2": [
           "system-view",
-          "interface GigabitEthernet0/0/1",
-          "description to-PC1",
+          "interface GigabitEthernet0/0/2",
+          "description peer-link",
           "port link-type access",
           "port default vlan 10",
           "quit",
@@ -182,7 +192,7 @@
         {
           "dev": "SW1",
           "cmd": "display vrrp brief",
-          "expect": "Master"
+          "expect": ["Master", "192.168.10.254", "Vlanif10"]
         }
       ],
       "apply": {
@@ -210,7 +220,7 @@
         {
           "dev": "SW2",
           "cmd": "display vrrp brief",
-          "expect": "Backup"
+          "expect": ["Backup", "192.168.10.254", "Vlanif10"]
         }
       ],
       "apply": {
@@ -282,8 +292,9 @@
     },
     {
       "id": "s8",
+      "transient": true,
       "title": "手动切换主备",
-      "brief": "在 SW1 的 Vlanif10 上把 vrrp vrid 10 priority 改成 90，让 SW2 抢主。",
+      "brief": "在 SW1 的 Vlanif10 上把 vrrp vrid 10 priority 改成 90，让 SW2 抢主。保持切换状态，依次检查本步和下一步，再恢复 SW1。",
       "why": "现场割接或演练时常用降优先级的方式主动让出 Master，比拔线更可控。",
       "hints": [
         "进 Vlanif10 改 priority 低于 100。",
@@ -294,12 +305,12 @@
         {
           "dev": "SW1",
           "cmd": "display vrrp brief",
-          "expect": "Backup"
+          "expect": ["Backup", "192.168.10.254", "Vlanif10"]
         },
         {
           "dev": "SW2",
           "cmd": "display vrrp brief",
-          "expect": "Master"
+          "expect": ["Master", "192.168.10.254", "Vlanif10"]
         }
       ],
       "apply": {
@@ -314,15 +325,21 @@
     },
     {
       "id": "s9",
+      "transient": true,
       "title": "切换后验证虚拟 MAC 不变",
       "brief": "在 SW2 上看 VRRP 状态，确认虚拟 MAC 仍是 0000-5e00-010a，并从 SW2 ping 虚拟网关。",
-      "why": "虚拟 MAC 跟着 vrid 走，不跟着物理设备走，所以切换后 PC 的 ARP 表不用变，业务不中断。",
+      "why": "虚拟 MAC 由 VRID 决定。切换时终端可以沿用原来的网关 ARP 表项，收敛期间仍可能短暂丢包。",
       "hints": [
         "display vrrp 看 SW2 的 Virtual MAC，再 ping 虚拟 IP。",
         "display vrrp → 找 Virtual MAC；ping -c 4 192.168.10.254。",
         "display vrrp\nping -c 4 192.168.10.254"
       ],
       "check": [
+        {
+          "dev": "SW2",
+          "cmd": "display vrrp brief",
+          "expect": ["Master", "192.168.10.254", "Vlanif10"]
+        },
         {
           "dev": "SW2",
           "cmd": "display vrrp",
@@ -356,12 +373,12 @@
         {
           "dev": "SW1",
           "cmd": "display vrrp brief",
-          "expect": "Master"
+          "expect": ["Master", "192.168.10.254", "Vlanif10"]
         },
         {
           "dev": "SW2",
           "cmd": "display vrrp brief",
-          "expect": "Backup"
+          "expect": ["Backup", "192.168.10.254", "Vlanif10"]
         }
       ],
       "apply": {

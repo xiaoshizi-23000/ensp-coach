@@ -1,394 +1,144 @@
 {
-  "title": "IBGP 路由反射器实验",
-  "subtitle": "三台路由器先全互联 IBGP，再改 R2 为 RR 验证反射",
-  "level": "进阶",
-  "minutes": 25,
-  "tags": [
-    "BGP",
-    "路由反射器",
-    "IBGP"
+  "id":"bgp-rr", "source":"builtin", "level":"HCIE", "minutes":50,
+  "verified":{"ok":true,"model":"AR2220","checks":27},
+  "title":"IBGP 路由反射与防环属性",
+  "subtitle":"对比 R2 启用反射前后的路由，追踪 Originator 和 Cluster List",
+  "tags":["IBGP","RR","OSPF","路由反射"],
+  "syllabus":["HCIE-Datacom · IBGP 扩展与路由反射"],
+  "intro":"AS 65000 有两个业务站点。两端设备只与 R2 建立 IBGP 邻居。先证明普通 IBGP 邻居无法在这条链上继续传递业务路由，再把 R2 改为路由反射器，验证两端实际收到的反射属性、下一跳和业务连通性。",
+  "devices":[
+    {"name":"R1","model":"AR2220","x":120,"y":178},
+    {"name":"R2","model":"AR2220","x":461,"y":178},
+    {"name":"R3","model":"AR2220","x":802,"y":178}
   ],
-  "intro": "三台 AR2220 跑 IBGP，先做全互联邻居，再在 R2 上配置路由反射器，验证 R1 和 R3 的客户端路由能被反射。",
-  "devices": [
+  "links":[
+    {"a":"R1","aPort":"GE0/0/0","b":"R2","bPort":"GE0/0/0"},
+    {"a":"R2","aPort":"GE0/0/1","b":"R3","bPort":"GE0/0/0"}
+  ],
+  "txttips":[
+    {"x":371,"y":53,"w":260,"text":"AS 65000  /  OSPF Area 0"},
+    {"x":69,"y":121,"w":180,"text":"Client 10.255.0.1"},
+    {"x":423,"y":121,"w":160,"text":"RR 10.255.0.2"},
+    {"x":751,"y":121,"w":180,"text":"Client 10.255.0.3"},
+    {"x":261,"y":155,"w":120,"text":"10.0.12.0/30"},
+    {"x":602,"y":155,"w":120,"text":"10.0.23.0/30"},
+    {"x":82,"y":266,"w":170,"text":"192.168.10.1/32"},
+    {"x":763,"y":266,"w":170,"text":"192.168.30.1/32"}
+  ],
+  "steps":[
     {
-      "name": "R1",
-      "model": "AR2220",
-      "x": 200,
-      "y": 220
+      "id":"s1","title":"配置骨干链路与会话源地址",
+      "brief":"依次命名 R1、R2、R3。三台 LoopBack0 使用 10.255.0.1、.2、.3，掩码 /32。R1 与 R2 的 GE0/0/0 依次用 10.0.12.1、.2。R2 的 GE0/0/1 与 R3 的 GE0/0/0 依次用 10.0.23.1、.2。互联掩码均为 /30。",
+      "why":"每台设备使用稳定的环回地址作为协议标识和 IBGP 更新源。",
+      "hints":["R2 两个物理口分别属于不同网段。","用 display ip interface brief 对照拓扑标注，确认物理口和环回口均已启用。"],
+      "apply":{
+        "R1":["system-view","sysname R1","interface GigabitEthernet0/0/0","ip address 10.0.12.1 30","quit","interface LoopBack0","ip address 10.255.0.1 32","return"],
+        "R2":["system-view","sysname R2","interface GigabitEthernet0/0/0","ip address 10.0.12.2 30","quit","interface GigabitEthernet0/0/1","ip address 10.0.23.1 30","quit","interface LoopBack0","ip address 10.255.0.2 32","return"],
+        "R3":["system-view","sysname R3","interface GigabitEthernet0/0/0","ip address 10.0.23.2 30","quit","interface LoopBack0","ip address 10.255.0.3 32","return"]
+      },
+      "check":[
+        {"dev":"R1","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 10.0.12.1/30 up up","LoopBack0 10.255.0.1/32 up up"]},
+        {"dev":"R2","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 10.0.12.2/30 up up","GigabitEthernet0/0/1 10.0.23.1/30 up up","LoopBack0 10.255.0.2/32 up up"]},
+        {"dev":"R3","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 10.0.23.2/30 up up","LoopBack0 10.255.0.3/32 up up"]}
+      ]
     },
     {
-      "name": "R2",
-      "model": "AR2220",
-      "x": 500,
-      "y": 220
+      "id":"s2","title":"用 OSPF 解析远端下一跳",
+      "brief":"三台设备启用 OSPF 1，以各自 LoopBack0 作为 Router ID。把互联口与 LoopBack0 加入区域 0，确认 R2 两侧邻居达到 Full，R1 和 R3 通过 OSPF 学到对方环回地址。",
+      "why":"反射后保留原始下一跳，客户端还需要到对端客户端环回地址的路由。",
+      "hints":["只发布骨干地址，不把业务前缀加入 OSPF。","区域 0 中对 /30 使用反掩码 0.0.0.3，对环回口精确匹配。"],
+      "apply":{
+        "R1":["system-view","ospf 1 router-id 10.255.0.1","area 0","network 10.0.12.0 0.0.0.3","network 10.255.0.1 0.0.0.0","return"],
+        "R2":["system-view","ospf 1 router-id 10.255.0.2","area 0","network 10.0.12.0 0.0.0.3","network 10.0.23.0 0.0.0.3","network 10.255.0.2 0.0.0.0","return"],
+        "R3":["system-view","ospf 1 router-id 10.255.0.3","area 0","network 10.0.23.0 0.0.0.3","network 10.255.0.3 0.0.0.0","return"]
+      },
+      "check":[
+        {"dev":"R2","cmd":"display ospf peer brief","expect":["0.0.0.0 GigabitEthernet0/0/0 10.255.0.1 Full","0.0.0.0 GigabitEthernet0/0/1 10.255.0.3 Full"],"attempts":6,"retry_wait":10},
+        {"dev":"R1","cmd":"display ip routing-table 10.255.0.3","expect":["10.255.0.3/32 OSPF","10.0.12.2"],"same_line":true,"attempts":4},
+        {"dev":"R3","cmd":"display ip routing-table 10.255.0.1","expect":["10.255.0.1/32 OSPF","10.0.23.1"],"same_line":true,"attempts":4}
+      ]
     },
     {
-      "name": "R3",
-      "model": "AR2220",
-      "x": 800,
-      "y": 220
+      "id":"s3","title":"建立两条环回 IBGP 会话",
+      "brief":"在 AS 65000 中分别用本机 LoopBack0 作为 Router ID 和会话源。R1、R3 只和 R2 建邻，R2 与两端建邻。暂时保持普通 IBGP 关系。",
+      "why":"保留两条会话可以单独观察反射的作用。两端之间另建会话会让业务路由绕过 R2。",
+      "hints":["每对邻居都要在两端指定对端地址和更新源。","用 peer 对端地址 connect-interface LoopBack0，等待两侧进入 Established。"],
+      "apply":{
+        "R1":["system-view","bgp 65000","router-id 10.255.0.1","peer 10.255.0.2 as-number 65000","peer 10.255.0.2 connect-interface LoopBack0","return"],
+        "R2":["system-view","bgp 65000","router-id 10.255.0.2","peer 10.255.0.1 as-number 65000","peer 10.255.0.1 connect-interface LoopBack0","peer 10.255.0.3 as-number 65000","peer 10.255.0.3 connect-interface LoopBack0","return"],
+        "R3":["system-view","bgp 65000","router-id 10.255.0.3","peer 10.255.0.2 as-number 65000","peer 10.255.0.2 connect-interface LoopBack0","return"]
+      },
+      "check":[
+        {"dev":"R2","cmd":"display bgp peer","expect":["10.255.0.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"R2","cmd":"display bgp peer","expect":["10.255.0.3 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"R1","cmd":"display bgp peer","expect":["Total number of peers : 1","10.255.0.2 4 65000","Established"],"absent":["10.255.0.3 4 65000"]},
+        {"dev":"R3","cmd":"display bgp peer","expect":["Total number of peers : 1","10.255.0.2 4 65000","Established"],"absent":["10.255.0.1 4 65000"]}
+      ]
+    },
+    {
+      "id":"s4","title":"发布两端的业务前缀",
+      "brief":"R1 和 R3 分别在 LoopBack1 配置 192.168.10.1/32 和 192.168.30.1/32。在各自的 BGP IPv4 单播地址族精确发布该前缀。确认 R2 已选中两个客户端的路由。",
+      "why":"R2 同时学到两条路由是下一步验证传播限制的前提。",
+      "hints":["两条业务地址只通过 BGP 发布。","用 network 和 255.255.255.255 掩码。R2 的两条 *>i 路由分别指向两端的 LoopBack0。"],
+      "apply":{
+        "R1":["system-view","interface LoopBack1","ip address 192.168.10.1 32","quit","bgp 65000","ipv4-family unicast","network 192.168.10.1 255.255.255.255","return"],
+        "R3":["system-view","interface LoopBack1","ip address 192.168.30.1 32","quit","bgp 65000","ipv4-family unicast","network 192.168.30.1 255.255.255.255","return"]
+      },
+      "check":[
+        {"dev":"R1","cmd":"display bgp routing-table","expect":"*> 192.168.10.1/32 0.0.0.0","attempts":4},
+        {"dev":"R3","cmd":"display bgp routing-table","expect":"*> 192.168.30.1/32 0.0.0.0","attempts":4},
+        {"dev":"R2","cmd":"display bgp routing-table","expect":["*>i 192.168.10.1/32 10.255.0.1","*>i 192.168.30.1/32 10.255.0.3"],"attempts":6,"retry_wait":6}
+      ]
+    },
+    {
+      "id":"s5","title":"记录反射前的传播限制","transient":true,
+      "brief":"确认 R2 已从两端收到业务路由，但 R1 和 R3 的 BGP 表内各自只有本地业务。现在点击「检查这一步」，通过后再启用反射。",
+      "why":"普通 IBGP 不向另一个 IBGP 邻居转发从 IBGP 学来的路由。交卷会读取本次搭建、启用反射前的检查记录。",
+      "hints":["对比三台设备的路由表，确认两条会话都还存在。","如果提前开启了反射，先在 R2 的 IPv4 单播地址族对两个邻居分别执行 undo peer 对端地址 reflect-client。"],
+      "apply":{"R1":["display bgp routing-table"],"R2":["display bgp peer","display bgp routing-table"],"R3":["display bgp routing-table"]},
+      "check":[
+        {"dev":"R2","cmd":"display bgp peer","expect":"Peers in established state : 2"},
+        {"dev":"R2","cmd":"display current-configuration configuration bgp","expect":["bgp 65000","peer 10.255.0.1 as-number 65000","peer 10.255.0.3 as-number 65000"],"absent":["reflect-client"]},
+        {"dev":"R2","cmd":"display bgp routing-table","expect":["*>i 192.168.10.1/32 10.255.0.1","*>i 192.168.30.1/32 10.255.0.3"]},
+        {"dev":"R1","cmd":"display bgp routing-table","expect":["Total Number of Routes: 1","*> 192.168.10.1/32 0.0.0.0"],"absent":["192.168.30.1/32"]},
+        {"dev":"R3","cmd":"display bgp routing-table","expect":["Total Number of Routes: 1","*> 192.168.30.1/32 0.0.0.0"],"absent":["192.168.10.1/32"]}
+      ]
+    },
+    {
+      "id":"s6","title":"将 R2 配置为反射器",
+      "brief":"在 R2 的 BGP IPv4 单播地址族把 10.255.0.1 和 10.255.0.3 都设为反射客户端。保持默认集群 ID，检查两端均收到对方的业务路由。",
+      "why":"R2 可将从客户端学到的最优路由反射给另一个客户端。原始 BGP 下一跳仍指向发布设备。",
+      "hints":["只需要调整中间设备。","在 R2 的 ipv4-family unicast 内对两个邻居分别配置 peer 对端地址 reflect-client。"],
+      "apply":{"R2":["system-view","bgp 65000","ipv4-family unicast","peer 10.255.0.1 reflect-client","peer 10.255.0.3 reflect-client","return"]},
+      "check":[
+        {"dev":"R2","cmd":"display current-configuration configuration bgp","expect":["peer 10.255.0.1 reflect-client","peer 10.255.0.3 reflect-client"]},
+        {"dev":"R1","cmd":"display bgp routing-table","expect":"*>i 192.168.30.1/32 10.255.0.3","attempts":6,"retry_wait":8},
+        {"dev":"R3","cmd":"display bgp routing-table","expect":"*>i 192.168.10.1/32 10.255.0.1","attempts":6,"retry_wait":8}
+      ]
+    },
+    {
+      "id":"s7","title":"追踪发送者、起源与集群",
+      "brief":"逐条查看反射路由明细，核实 From 和 Cluster list 都指向 R2。Originator 与 Original nexthop 应指向对端客户端。",
+      "why":"Originator 标识路由的起源者，Cluster list 记录经过的反射集群。两项属性可用于识别反射引入的环路。",
+      "hints":["查看远端业务的具体前缀，区分会话邻居与 BGP 下一跳。","R1 查 display bgp routing-table 192.168.30.1，R3 换成 192.168.10.1。"],
+      "apply":{"R1":["display bgp routing-table 192.168.30.1"],"R3":["display bgp routing-table 192.168.10.1"]},
+      "check":[
+        {"dev":"R1","cmd":"display bgp routing-table 192.168.30.1","expect":["Paths: 1 available, 1 best, 1 select","From: 10.255.0.2","Original nexthop: 10.255.0.3","Originator: 10.255.0.3","Cluster list: 10.255.0.2"]},
+        {"dev":"R3","cmd":"display bgp routing-table 192.168.10.1","expect":["Paths: 1 available, 1 best, 1 select","From: 10.255.0.2","Original nexthop: 10.255.0.1","Originator: 10.255.0.1","Cluster list: 10.255.0.2"]}
+      ]
+    },
+    {
+      "id":"s8","title":"检查路由安装与双向通信",
+      "brief":"在两端的 IP 路由表中查到对端业务的 IBGP 路由，分别以本机 LoopBack1 为源 ping 对端 LoopBack1，各发 3 包，要求零丢包。",
+      "why":"业务地址只在 BGP 中发布。核对路由来源和带源通信可以一起检查下一跳递归与回程路径。",
+      "hints":["首先查 IP 路由表中的 Proto 和 NextHop。","源地址选 192.168.10.1 或 192.168.30.1，使用 ping -a 指定。"],
+      "apply":{"R1":["display ip routing-table 192.168.30.1","ping -a 192.168.10.1 -c 3 192.168.30.1"],"R3":["display ip routing-table 192.168.10.1","ping -a 192.168.30.1 -c 3 192.168.10.1"]},
+      "check":[
+        {"dev":"R1","cmd":"display ip routing-table 192.168.30.1","expect":["192.168.30.1/32 IBGP","10.255.0.3"],"same_line":true,"attempts":4},
+        {"dev":"R3","cmd":"display ip routing-table 192.168.10.1","expect":["192.168.10.1/32 IBGP","10.255.0.1"],"same_line":true,"attempts":4},
+        {"dev":"R1","cmd":"ping -a 192.168.10.1 -c 3 192.168.30.1","expect":"0.00% packet loss"},
+        {"dev":"R3","cmd":"ping -a 192.168.30.1 -c 3 192.168.10.1","expect":"0.00% packet loss"}
+      ]
     }
-  ],
-  "links": [
-    {
-      "a": "R1",
-      "aPort": "GE0/0/0",
-      "b": "R2",
-      "bPort": "GE0/0/0"
-    },
-    {
-      "a": "R2",
-      "aPort": "GE0/0/1",
-      "b": "R3",
-      "bPort": "GE0/0/0"
-    }
-  ],
-  "steps": [
-    {
-      "id": "s1",
-      "title": "配置基础接口地址",
-      "brief": "R1 的 GE0/0/0 配 10.1.12.1/24，R2 的 GE0/0/0 配 10.1.12.2/24，R2 的 GE0/0/1 配 10.1.23.2/24，R3 的 GE0/0/0 配 10.1.23.3/24。",
-      "why": "IBGP 邻居通常用直连地址建立，先把互联接口地址配好，后面才能起邻居。",
-      "hints": [
-        "先 system-view 进系统视图，再进接口视图配地址。",
-        "interface GigabitEthernet0/0/0 进接口，ip address 10.1.12.1 24 配地址。",
-        "R1：\nsystem-view\ninterface GigabitEthernet0/0/0\nip address 10.1.12.1 24\nquit\nreturn\n\nR2：\nsystem-view\ninterface GigabitEthernet0/0/0\nip address 10.1.12.2 24\nquit\ninterface GigabitEthernet0/0/1\nip address 10.1.23.2 24\nquit\nreturn\n\nR3：\nsystem-view\ninterface GigabitEthernet0/0/0\nip address 10.1.23.3 24\nquit\nreturn"
-      ],
-      "check": [
-        {
-          "dev": "R1",
-          "cmd": "display ip interface brief",
-          "expect": "10.1.12.1"
-        },
-        {
-          "dev": "R2",
-          "cmd": "display ip interface brief",
-          "expect": "10.1.12.2"
-        },
-        {
-          "dev": "R2",
-          "cmd": "display ip interface brief",
-          "expect": "10.1.23.2"
-        },
-        {
-          "dev": "R3",
-          "cmd": "display ip interface brief",
-          "expect": "10.1.23.3"
-        }
-      ],
-      "apply": {
-        "R1": [
-          "system-view",
-          "interface GigabitEthernet0/0/0",
-          "ip address 10.1.12.1 24",
-          "quit",
-          "return"
-        ],
-        "R2": [
-          "system-view",
-          "interface GigabitEthernet0/0/0",
-          "ip address 10.1.12.2 24",
-          "quit",
-          "interface GigabitEthernet0/0/1",
-          "ip address 10.1.23.2 24",
-          "quit",
-          "return"
-        ],
-        "R3": [
-          "system-view",
-          "interface GigabitEthernet0/0/0",
-          "ip address 10.1.23.3 24",
-          "quit",
-          "return"
-        ]
-      }
-    },
-    {
-      "id": "s2",
-      "title": "验证直连互通",
-      "brief": "从 R1 ping 10.1.12.2，从 R3 ping 10.1.23.2，四包全通。",
-      "why": "直连不需要路由，配好地址就应该通，不通说明接口地址配错了。",
-      "hints": [
-        "直接 ping 对端地址，-c 指定次数。",
-        "ping -c 4 10.1.12.2",
-        "R1：ping -c 4 10.1.12.2\nR3：ping -c 4 10.1.23.2"
-      ],
-      "check": [
-        {
-          "dev": "R1",
-          "cmd": "ping -c 4 10.1.12.2",
-          "expect": "0.00% packet loss",
-          "timeout": 40
-        },
-        {
-          "dev": "R3",
-          "cmd": "ping -c 4 10.1.23.2",
-          "expect": "0.00% packet loss",
-          "timeout": 40
-        }
-      ],
-      "apply": {
-        "R1": [
-          "ping -c 4 10.1.12.2"
-        ],
-        "R3": [
-          "ping -c 4 10.1.23.2"
-        ]
-      }
-    },
-    {
-      "id": "s3",
-      "title": "配置 R1 的 IBGP 邻居",
-      "brief": "R1 上启动 BGP 100，与 R2（10.1.12.2）和 R3（10.1.23.3）建立 IBGP 邻居。",
-      "why": "全互联阶段需要每台路由器与所有其他 IBGP 路由器建立邻居，R1 需要同时指向 R2 和 R3。",
-      "hints": [
-        "先 bgp 100 进 BGP 视图，再用 peer 命令指定邻居地址和 AS 号。",
-        "bgp 100\npeer 10.1.12.2 as-number 100\npeer 10.1.23.3 as-number 100",
-        "system-view\nbgp 100\npeer 10.1.12.2 as-number 100\npeer 10.1.23.3 as-number 100\nquit\nreturn"
-      ],
-      "check": [
-        {
-          "dev": "R1",
-          "cmd": "display bgp peer",
-          "expect": "10.1.12.2"
-        },
-        {
-          "dev": "R1",
-          "cmd": "display bgp peer",
-          "expect": "10.1.23.3"
-        }
-      ],
-      "apply": {
-        "R1": [
-          "system-view",
-          "bgp 100",
-          "peer 10.1.12.2 as-number 100",
-          "peer 10.1.23.3 as-number 100",
-          "quit",
-          "return"
-        ]
-      }
-    },
-    {
-      "id": "s4",
-      "title": "配置 R2 的 IBGP 邻居",
-      "brief": "R2 上启动 BGP 100，与 R1（10.1.12.1）和 R3（10.1.23.3）建立 IBGP 邻居。",
-      "why": "全互联要求 R2 也与 R1、R3 分别建邻居，这样 R1 和 R3 之间的路由才能通过 R2 中转。",
-      "hints": [
-        "同样用 bgp 100 进 BGP 视图，peer 指定两个邻居。",
-        "bgp 100\npeer 10.1.12.1 as-number 100\npeer 10.1.23.3 as-number 100",
-        "system-view\nbgp 100\npeer 10.1.12.1 as-number 100\npeer 10.1.23.3 as-number 100\nquit\nreturn"
-      ],
-      "check": [
-        {
-          "dev": "R2",
-          "cmd": "display bgp peer",
-          "expect": "10.1.12.1"
-        },
-        {
-          "dev": "R2",
-          "cmd": "display bgp peer",
-          "expect": "10.1.23.3"
-        }
-      ],
-      "apply": {
-        "R2": [
-          "system-view",
-          "bgp 100",
-          "peer 10.1.12.1 as-number 100",
-          "peer 10.1.23.3 as-number 100",
-          "quit",
-          "return"
-        ]
-      }
-    },
-    {
-      "id": "s5",
-      "title": "配置 R3 的 IBGP 邻居",
-      "brief": "R3 上启动 BGP 100，与 R1（10.1.12.1）和 R2（10.1.23.2）建立 IBGP 邻居。",
-      "why": "R3 也要与 R1、R2 建邻居，全互联三角关系才完整。",
-      "hints": [
-        "bgp 100 进 BGP 视图，peer 指定两个邻居。",
-        "bgp 100\npeer 10.1.12.1 as-number 100\npeer 10.1.23.2 as-number 100",
-        "system-view\nbgp 100\npeer 10.1.12.1 as-number 100\npeer 10.1.23.2 as-number 100\nquit\nreturn"
-      ],
-      "check": [
-        {
-          "dev": "R3",
-          "cmd": "display bgp peer",
-          "expect": "10.1.12.1"
-        },
-        {
-          "dev": "R3",
-          "cmd": "display bgp peer",
-          "expect": "10.1.23.2"
-        }
-      ],
-      "apply": {
-        "R3": [
-          "system-view",
-          "bgp 100",
-          "peer 10.1.12.1 as-number 100",
-          "peer 10.1.23.2 as-number 100",
-          "quit",
-          "return"
-        ]
-      }
-    },
-    {
-      "id": "s6",
-      "title": "验证全互联 IBGP 邻居状态",
-      "brief": "在三台路由器上查看 BGP 邻居，所有邻居状态应为 Established。",
-      "why": "邻居建立成功是后续传递路由的前提，状态不是 Established 说明地址或 AS 号配错了。",
-      "hints": [
-        "用 display bgp peer 查看邻居状态，关注 State 列。",
-        "display bgp peer",
-        "R1：display bgp peer\nR2：display bgp peer\nR3：display bgp peer"
-      ],
-      "check": [
-        {
-          "dev": "R1",
-          "cmd": "display bgp peer",
-          "expect": "Established"
-        },
-        {
-          "dev": "R2",
-          "cmd": "display bgp peer",
-          "expect": "Established"
-        },
-        {
-          "dev": "R3",
-          "cmd": "display bgp peer",
-          "expect": "Established"
-        }
-      ],
-      "apply": {
-        "R1": [
-          "display bgp peer"
-        ],
-        "R2": [
-          "display bgp peer"
-        ],
-        "R3": [
-          "display bgp peer"
-        ]
-      }
-    },
-    {
-      "id": "s7",
-      "title": "在 R1 上发布测试网段",
-      "brief": "R1 上创建 LoopBack0 接口 1.1.1.1/32，并在 BGP 中 network 发布该网段。",
-      "why": "需要一个路由条目来验证反射，用 LoopBack 地址最干净，不影响物理接口。",
-      "hints": [
-        "先创建 LoopBack0 配地址，再进 BGP 用 network 命令发布。",
-        "interface LoopBack0\nip address 1.1.1.1 32\nquit\nbgp 100\nnetwork 1.1.1.1 32",
-        "system-view\ninterface LoopBack0\nip address 1.1.1.1 32\nquit\nbgp 100\nnetwork 1.1.1.1 32\nquit\nreturn"
-      ],
-      "check": [
-        {
-          "dev": "R1",
-          "cmd": "display bgp routing-table",
-          "expect": "1.1.1.1/32"
-        }
-      ],
-      "apply": {
-        "R1": [
-          "system-view",
-          "interface LoopBack0",
-          "ip address 1.1.1.1 32",
-          "quit",
-          "bgp 100",
-          "network 1.1.1.1 32",
-          "quit",
-          "return"
-        ]
-      }
-    },
-    {
-      "id": "s8",
-      "title": "验证 R3 收到路由",
-      "brief": "在 R3 上查看 BGP 路由表，应能看到 1.1.1.1/32 且下一跳为 10.1.12.1。",
-      "why": "全互联时 R1 的路由会直接通过 IBGP 传给 R3，验证全互联工作正常。",
-      "hints": [
-        "用 display bgp routing-table 查看 BGP 路由。",
-        "display bgp routing-table",
-        "display bgp routing-table"
-      ],
-      "check": [
-        {
-          "dev": "R3",
-          "cmd": "display bgp routing-table",
-          "expect": "1.1.1.1/32"
-        }
-      ],
-      "apply": {
-        "R3": [
-          "display bgp routing-table"
-        ]
-      }
-    },
-    {
-      "id": "s9",
-      "title": "在 R2 上配置路由反射器",
-      "brief": "R2 上进入 BGP 100，将 R1 和 R3 配置为反射客户端。",
-      "why": "路由反射器允许从客户端学到的路由反射给其他客户端，从而打破 IBGP 水平分割，减少全互联邻居数量。",
-      "hints": [
-        "在 BGP 视图下用 peer 命令指定 reflect-client。",
-        "bgp 100\npeer 10.1.12.1 reflect-client\npeer 10.1.23.3 reflect-client",
-        "system-view\nbgp 100\npeer 10.1.12.1 reflect-client\npeer 10.1.23.3 reflect-client\nquit\nreturn"
-      ],
-      "check": [
-        {
-          "dev": "R2",
-          "cmd": "display bgp peer",
-          "expect": "Reflect-Client"
-        }
-      ],
-      "apply": {
-        "R2": [
-          "system-view",
-          "bgp 100",
-          "peer 10.1.12.1 reflect-client",
-          "peer 10.1.23.3 reflect-client",
-          "quit",
-          "return"
-        ]
-      }
-    },
-    {
-      "id": "s10",
-      "title": "验证客户端路由被反射",
-      "brief": "在 R3 上查看 BGP 路由表，1.1.1.1/32 应仍然存在且下一跳不变；在 R1 上查看 3.3.3.3/32 也应存在。",
-      "why": "RR 配置后，R1 和 R3 之间的路由不再需要直连 IBGP 邻居，而是由 R2 反射，验证反射功能生效。",
-      "hints": [
-        "在 R3 和 R1 上分别查看 BGP 路由表，确认对端 LoopBack 路由存在。",
-        "display bgp routing-table",
-        "R3：display bgp routing-table\nR1：display bgp routing-table"
-      ],
-      "check": [
-        {
-          "dev": "R3",
-          "cmd": "display bgp routing-table",
-          "expect": "1.1.1.1/32"
-        },
-        {
-          "dev": "R1",
-          "cmd": "display bgp routing-table",
-          "expect": "3.3.3.3/32"
-        }
-      ],
-      "apply": {
-        "R3": [
-          "display bgp routing-table"
-        ],
-        "R1": [
-          "display bgp routing-table"
-        ]
-      }
-    }
-  ],
-  "id": "bgp-rr",
-  "source": "builtin",
-  "txttips": [],
-  "brief": "三台路由器跑 IBGP，先全互联再改成 R2 做路由反射器，验证客户端路由被反射"
+  ]
 }

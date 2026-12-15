@@ -127,11 +127,11 @@
       "examCode": "H12-891（笔试） / H12-892（实验）",
       "sourceUrl": "https://e.huawei.com/cn/talent/",
       "lastVerified": "2026-11-09",
-      "contentNote": "HCIE 考纲和实验环境变化较快；本站实验用于基础能力训练，不等同于官方实验考试环境。",
+      "contentNote": "路线按站解锁，也可直接选练。第六站的 17 台设备综合实验支持分步练习、150 分钟模拟考和故障排查。",
       "stages": [
         {
           "name": "第 1 站 · OSPF 综合",
-          "syllabus": "HCIP/HCIE OSPF 区域与汇总",
+          "syllabus": "OSPF 多区域、邻居状态与认证",
           "labs": [
             "ospf-multiarea",
             "ospf-auth"
@@ -142,10 +142,11 @@
           ]
         },
         {
-          "name": "第 2 站 · BGP 深入",
-          "syllabus": "HCIP/HCIE BGP 属性与过滤",
+          "name": "第 2 站 · BGP 邻居与路由反射",
+          "syllabus": "EBGP 建邻、IBGP 传播限制、反射前后路由和防环属性",
           "labs": [
-            "bgp-ebgp"
+            "bgp-ebgp",
+            "bgp-rr"
           ],
           "quiz": [
             "qz-bgp-as",
@@ -153,36 +154,39 @@
           ]
         },
         {
-          "name": "第 3 站 · 路由控制",
-          "syllabus": "HCIP 路由与流量控制",
+          "name": "第 3 站 · 双出口选路与倒换",
+          "syllabus": "浮动静态路由、Local_Pref、出口过滤、主备切换与恢复",
           "labs": [
-            "static-float"
+            "static-float",
+            "hcie-bgp-policy"
           ],
           "quiz": [
             "qz-route-filter"
           ]
         },
         {
-          "name": "第 4 站 · MPLS 与 VPN",
-          "syllabus": "HCIP-Datacom MPLS 技术（19%）",
+          "name": "第 4 站 · MPLS 骨干与 L3VPN",
+          "syllabus": "LDP、LSP、VPNv4、RD/RT、跨站点转发与公网隔离",
           "labs": [
-            "mpls-ldp"
+            "mpls-ldp",
+            "hcie-l3vpn"
           ],
           "quiz": []
         },
         {
           "name": "第 5 站 · IPv6 双栈",
-          "syllabus": "HCIP IPv6 路由（20%）",
+          "syllabus": "IPv4 与 IPv6 双栈连通性",
           "labs": [
             "ipv6-dual"
           ],
           "quiz": []
         },
         {
-          "name": "第 6 站 · 综合排错",
-          "syllabus": "HCIE 排错能力",
+          "name": "第 6 站 · 双园区综合实战",
+          "syllabus": "OSPF 排错、双实例 MPLS L3VPN、静态路由与 EBGP、跨站通信和业务隔离",
           "labs": [
-            "tr-ospf"
+            "tr-ospf",
+            "hcie-enterprise"
           ],
           "quiz": []
         }

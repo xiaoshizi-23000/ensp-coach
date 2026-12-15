@@ -1,0 +1,431 @@
+{
+  "id": "hcie-enterprise",
+  "source": "builtin",
+  "title": "双园区 MPLS 综合实战",
+  "subtitle": "总部与分支的办公网、生产网共用骨干，分别开通专线并验证隔离",
+  "level": "HCIE",
+  "minutes": 150,
+  "tags": ["综合实战","MPLS L3VPN","EBGP","OSPF","VLAN"],
+  "syllabus": ["HCIE-Datacom · 园区接入与运营商多实例专线"],
+  "intro": "总部和分支各有两类业务。办公网使用 BLUE 专线和静态路由，生产网使用 RED 专线和 EBGP。两端同类业务都需互通，客户路由不能进入另一实例或骨干公网表。",
+  "devices": [
+    {"name":"PE1","model":"AR2220","x":245,"y":94},
+    {"name":"P","model":"AR2220","x":553,"y":94},
+    {"name":"PE2","model":"AR2220","x":861,"y":94},
+    {"name":"HQ1","model":"AR2220","x":102,"y":213},
+    {"name":"HQ2","model":"AR2220","x":388,"y":213},
+    {"name":"DSW1","model":"S5700","x":245,"y":321},
+    {"name":"ASW1","model":"S5700","x":245,"y":446},
+    {"name":"PC1","model":"PC","x":62,"y":563,"ip":"192.168.10.11","mask":"255.255.255.0","gateway":"192.168.10.1","mac":"54-89-98-66-00-01"},
+    {"name":"PC2","model":"PC","x":245,"y":563,"ip":"192.168.10.12","mask":"255.255.255.0","gateway":"192.168.10.1","mac":"54-89-98-66-00-02"},
+    {"name":"PC3","model":"PC","x":428,"y":563,"ip":"192.168.30.11","mask":"255.255.255.0","gateway":"192.168.30.1","mac":"54-89-98-66-00-03"},
+    {"name":"BR1","model":"AR2220","x":718,"y":213},
+    {"name":"BR2","model":"AR2220","x":1004,"y":213},
+    {"name":"DSW2","model":"S5700","x":861,"y":321},
+    {"name":"ASW2","model":"S5700","x":861,"y":446},
+    {"name":"PC4","model":"PC","x":678,"y":563,"ip":"192.168.20.11","mask":"255.255.255.0","gateway":"192.168.20.1","mac":"54-89-98-66-00-04"},
+    {"name":"PC5","model":"PC","x":861,"y":563,"ip":"192.168.20.12","mask":"255.255.255.0","gateway":"192.168.20.1","mac":"54-89-98-66-00-05"},
+    {"name":"PC6","model":"PC","x":1044,"y":563,"ip":"192.168.40.11","mask":"255.255.255.0","gateway":"192.168.40.1","mac":"54-89-98-66-00-06"}
+  ],
+  "links": [
+    {"a":"PE1","aPort":"GE0/0/0","b":"P","bPort":"GE0/0/0"},
+    {"a":"P","aPort":"GE0/0/1","b":"PE2","bPort":"GE0/0/0"},
+    {"a":"PE1","aPort":"GE0/0/1","b":"HQ1","bPort":"GE0/0/0"},
+    {"a":"PE1","aPort":"GE0/0/2","b":"HQ2","bPort":"GE0/0/0"},
+    {"a":"HQ1","aPort":"GE0/0/1","b":"DSW1","bPort":"GE0/0/1"},
+    {"a":"HQ2","aPort":"GE0/0/1","b":"DSW1","bPort":"GE0/0/2"},
+    {"a":"DSW1","aPort":"GE0/0/24","b":"ASW1","bPort":"GE0/0/24"},
+    {"a":"ASW1","aPort":"GE0/0/1","b":"PC1","bPort":"GE0/0/0"},
+    {"a":"ASW1","aPort":"GE0/0/2","b":"PC2","bPort":"GE0/0/0"},
+    {"a":"ASW1","aPort":"GE0/0/3","b":"PC3","bPort":"GE0/0/0"},
+    {"a":"PE2","aPort":"GE0/0/1","b":"BR1","bPort":"GE0/0/0"},
+    {"a":"PE2","aPort":"GE0/0/2","b":"BR2","bPort":"GE0/0/0"},
+    {"a":"BR1","aPort":"GE0/0/1","b":"DSW2","bPort":"GE0/0/1"},
+    {"a":"BR2","aPort":"GE0/0/1","b":"DSW2","bPort":"GE0/0/2"},
+    {"a":"DSW2","aPort":"GE0/0/24","b":"ASW2","bPort":"GE0/0/24"},
+    {"a":"ASW2","aPort":"GE0/0/1","b":"PC4","bPort":"GE0/0/0"},
+    {"a":"ASW2","aPort":"GE0/0/2","b":"PC5","bPort":"GE0/0/0"},
+    {"a":"ASW2","aPort":"GE0/0/3","b":"PC6","bPort":"GE0/0/0"}
+  ],
+  "txttips": [
+    {"x":465,"y":24,"text":"AS 65000  /  OSPF + LDP + VPNv4","w":290},
+    {"x":378,"y":72,"text":"10.0.12.0/30","w":195},
+    {"x":688,"y":72,"text":"10.0.23.0/30","w":195},
+    {"x":34,"y":154,"text":"172.16.1.0/30","w":124},
+    {"x":36,"y":290,"text":"BLUE / Static","w":157},
+    {"x":354,"y":154,"text":"172.16.3.0/30","w":124},
+    {"x":411,"y":290,"text":"RED / AS 65101","w":157},
+    {"x":338,"y":396,"text":"Trunk 10,20","w":123},
+    {"x":32,"y":372,"text":"HQ  /  VLAN 10 + 20","w":217},
+    {"x":29,"y":638,"text":"192.168.10.11","w":152},
+    {"x":212,"y":638,"text":"192.168.10.12","w":152},
+    {"x":395,"y":638,"text":"192.168.30.11","w":152},
+    {"x":650,"y":154,"text":"172.16.2.0/30","w":124},
+    {"x":652,"y":290,"text":"BLUE / Static","w":157},
+    {"x":970,"y":154,"text":"172.16.4.0/30","w":124},
+    {"x":1027,"y":290,"text":"RED / AS 65102","w":157},
+    {"x":954,"y":396,"text":"Trunk 10,20","w":123},
+    {"x":648,"y":372,"text":"Branch  /  VLAN 10 + 20","w":217},
+    {"x":645,"y":638,"text":"192.168.20.11","w":152},
+    {"x":828,"y":638,"text":"192.168.20.12","w":152},
+    {"x":1011,"y":638,"text":"192.168.40.11","w":152}
+  ],
+  "steps": [
+    {
+      "title": "划分两个园区的接入 VLAN",
+      "brief": "按图命名四台交换机。每个园区创建 VLAN 10 办公、VLAN 20 生产。DSW 的 GE0/0/1、2 分别以 Access 连接办公和生产网关。ASW 的 1、2 口接办公 PC，3 口接生产 PC。上述接入口启用边缘端口。两台交换机各用 24 口互联，Trunk 放行 VLAN 10 和 20。",
+      "why": "两类业务在同一个园区内先做二层隔离。终端的静态 IP 和网关已写入拓扑。",
+      "hints": ["先沿每台 PC 到对应网关的路径核对端口。","display vlan 10 和 display vlan 20 中 UT 为接入口，TG 为带标签的上行口。"],
+      "apply": {
+        "DSW1": ["system-view","sysname DSW1","vlan batch 10 20","interface GigabitEthernet0/0/24","port link-type trunk","port trunk allow-pass vlan 10 20","quit","interface GigabitEthernet0/0/1","port link-type access","port default vlan 10","stp edged-port enable","quit","interface GigabitEthernet0/0/2","port link-type access","port default vlan 20","stp edged-port enable","quit","return"],
+        "ASW1": ["system-view","sysname ASW1","vlan batch 10 20","interface GigabitEthernet0/0/24","port link-type trunk","port trunk allow-pass vlan 10 20","quit","interface GigabitEthernet0/0/1","port link-type access","port default vlan 10","stp edged-port enable","quit","interface GigabitEthernet0/0/2","port link-type access","port default vlan 10","stp edged-port enable","quit","interface GigabitEthernet0/0/3","port link-type access","port default vlan 20","stp edged-port enable","quit","return"],
+        "DSW2": ["system-view","sysname DSW2","vlan batch 10 20","interface GigabitEthernet0/0/24","port link-type trunk","port trunk allow-pass vlan 10 20","quit","interface GigabitEthernet0/0/1","port link-type access","port default vlan 10","stp edged-port enable","quit","interface GigabitEthernet0/0/2","port link-type access","port default vlan 20","stp edged-port enable","quit","return"],
+        "ASW2": ["system-view","sysname ASW2","vlan batch 10 20","interface GigabitEthernet0/0/24","port link-type trunk","port trunk allow-pass vlan 10 20","quit","interface GigabitEthernet0/0/1","port link-type access","port default vlan 10","stp edged-port enable","quit","interface GigabitEthernet0/0/2","port link-type access","port default vlan 10","stp edged-port enable","quit","interface GigabitEthernet0/0/3","port link-type access","port default vlan 20","stp edged-port enable","quit","return"]
+      },
+      "check": [
+        {"dev":"DSW1","cmd":"display vlan 10","expect":["UT:GE0/0/1(U)","TG:GE0/0/24(U)"],"attempts":4},
+        {"dev":"DSW1","cmd":"display vlan 20","expect":["UT:GE0/0/2(U)","TG:GE0/0/24(U)"],"attempts":4},
+        {"dev":"ASW1","cmd":"display vlan 10","expect":["UT:GE0/0/1(U) GE0/0/2(U)","TG:GE0/0/24(U)"],"attempts":4},
+        {"dev":"ASW1","cmd":"display vlan 20","expect":["UT:GE0/0/3(U)","TG:GE0/0/24(U)"],"attempts":4},
+        {"dev":"DSW2","cmd":"display vlan 10","expect":["UT:GE0/0/1(U)","TG:GE0/0/24(U)"],"attempts":4},
+        {"dev":"DSW2","cmd":"display vlan 20","expect":["UT:GE0/0/2(U)","TG:GE0/0/24(U)"],"attempts":4},
+        {"dev":"ASW2","cmd":"display vlan 10","expect":["UT:GE0/0/1(U) GE0/0/2(U)","TG:GE0/0/24(U)"],"attempts":4},
+        {"dev":"ASW2","cmd":"display vlan 20","expect":["UT:GE0/0/3(U)","TG:GE0/0/24(U)"],"attempts":4}
+      ],
+      "id": "s1",
+      "points": 8
+    },
+    {
+      "title": "接入四个业务网关和六台终端",
+      "brief": "命名 HQ1、BR1、HQ2、BR2。四台 CE 的 GE0/0/0 按此顺序使用 172.16.1.2、172.16.2.2、172.16.3.2、172.16.4.2，掩码 /30。GE0/0/1 依次使用 192.168.10.1、192.168.20.1、192.168.30.1、192.168.40.1，掩码 /24。各网关需能访问本地 PC。",
+      "why": "先证明园区侧的 VLAN、地址和物理路径正确，后续跨站故障就能按段定位。",
+      "hints": ["CE 的 0 口接 PE，1 口接 DSW。","核对两个园区内的 VLAN 编号和子网。分支 VLAN 10 用 192.168.20.0/24，VLAN 20 用 192.168.40.0/24。"],
+      "apply": {
+        "HQ1": ["system-view","sysname HQ1","interface GigabitEthernet0/0/0","ip address 172.16.1.2 30","quit","interface GigabitEthernet0/0/1","ip address 192.168.10.1 24","return"],
+        "HQ2": ["system-view","sysname HQ2","interface GigabitEthernet0/0/0","ip address 172.16.3.2 30","quit","interface GigabitEthernet0/0/1","ip address 192.168.30.1 24","return"],
+        "BR1": ["system-view","sysname BR1","interface GigabitEthernet0/0/0","ip address 172.16.2.2 30","quit","interface GigabitEthernet0/0/1","ip address 192.168.20.1 24","return"],
+        "BR2": ["system-view","sysname BR2","interface GigabitEthernet0/0/0","ip address 172.16.4.2 30","quit","interface GigabitEthernet0/0/1","ip address 192.168.40.1 24","return"]
+      },
+      "check": [
+        {"dev":"HQ1","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 172.16.1.2/30 up up","GigabitEthernet0/0/1 192.168.10.1/24 up up"]},
+        {"dev":"HQ1","cmd":"ping -c 3 192.168.10.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20,"attempts":5,"retry_wait":5},
+        {"dev":"HQ1","cmd":"ping -c 3 192.168.10.12","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20,"attempts":5,"retry_wait":5},
+        {"dev":"HQ2","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 172.16.3.2/30 up up","GigabitEthernet0/0/1 192.168.30.1/24 up up"]},
+        {"dev":"HQ2","cmd":"ping -c 3 192.168.30.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20,"attempts":5,"retry_wait":5},
+        {"dev":"BR1","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 172.16.2.2/30 up up","GigabitEthernet0/0/1 192.168.20.1/24 up up"]},
+        {"dev":"BR1","cmd":"ping -c 3 192.168.20.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20,"attempts":5,"retry_wait":5},
+        {"dev":"BR1","cmd":"ping -c 3 192.168.20.12","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20,"attempts":5,"retry_wait":5},
+        {"dev":"BR2","cmd":"display ip interface brief","expect":["GigabitEthernet0/0/0 172.16.4.2/30 up up","GigabitEthernet0/0/1 192.168.40.1/24 up up"]},
+        {"dev":"BR2","cmd":"ping -c 3 192.168.40.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20,"attempts":5,"retry_wait":5}
+      ],
+      "id": "s2",
+      "points": 8
+    },
+    {
+      "id": "s3",
+      "title": "规划骨干网与 LoopBack",
+      "brief": "依次命名 PE1、P、PE2。LoopBack0 分别使用 10.255.0.1、.2、.3，掩码 /32。PE1 与 P 的 GE0/0/0 分别使用 10.0.12.1、.2。P 的 GE0/0/1 与 PE2 的 GE0/0/0 分别使用 10.0.23.1、.2。两段均为 /30。",
+      "why": "同一组稳定的环回地址会用于 OSPF Router ID、MPLS LSR ID 和 PE 间的 BGP 会话。",
+      "hints": ["先看端口标注，P 左侧接 0 口，右侧接 1 口。","逐台核对 display ip interface brief，骨干端口应为 up/up，环回为 /32。"],
+      "apply": {
+        "PE1": ["system-view","sysname PE1","interface LoopBack0","ip address 10.255.0.1 32","quit","interface GigabitEthernet0/0/0","ip address 10.0.12.1 30","return"],
+        "P": ["system-view","sysname P","interface LoopBack0","ip address 10.255.0.2 32","quit","interface GigabitEthernet0/0/0","ip address 10.0.12.2 30","quit","interface GigabitEthernet0/0/1","ip address 10.0.23.1 30","return"],
+        "PE2": ["system-view","sysname PE2","interface LoopBack0","ip address 10.255.0.3 32","quit","interface GigabitEthernet0/0/0","ip address 10.0.23.2 30","return"]
+      },
+      "check": [
+        {"dev":"PE1","cmd":"display ip interface brief","expect":["LoopBack0 10.255.0.1/32 up up","GigabitEthernet0/0/0 10.0.12.1/30 up up"]},
+        {"dev":"P","cmd":"display ip interface brief","expect":["LoopBack0 10.255.0.2/32 up up","GigabitEthernet0/0/0 10.0.12.2/30 up up","GigabitEthernet0/0/1 10.0.23.1/30 up up"]},
+        {"dev":"PE2","cmd":"display ip interface brief","expect":["LoopBack0 10.255.0.3/32 up up","GigabitEthernet0/0/0 10.0.23.2/30 up up"]}
+      ],
+      "points": 5
+    },
+    {
+      "id": "s4",
+      "title": "建立 OSPF 骨干可达性",
+      "brief": "在三台骨干设备运行 OSPF 1，Router ID 取各自的 LoopBack0。只把骨干链路与三个环回口加入区域 0。要求 P 的两个邻居均为 Full，PE 通过 OSPF 学到远端 /32。",
+      "why": "VPNv4 的下一跳是远端 PE 环回地址。缺少公网可达性会使后面的邻居和标签路径都无法建立。",
+      "hints": ["检查 P 上两行邻居各自的 Router ID 和状态。","area 0 下 /30 反掩码是 0.0.0.3，环回口用精确匹配。"],
+      "apply": {
+        "PE1": ["system-view","ospf 1 router-id 10.255.0.1","area 0","network 10.255.0.1 0.0.0.0","network 10.0.12.0 0.0.0.3","return"],
+        "P": ["system-view","ospf 1 router-id 10.255.0.2","area 0","network 10.255.0.2 0.0.0.0","network 10.0.12.0 0.0.0.3","network 10.0.23.0 0.0.0.3","return"],
+        "PE2": ["system-view","ospf 1 router-id 10.255.0.3","area 0","network 10.255.0.3 0.0.0.0","network 10.0.23.0 0.0.0.3","return"]
+      },
+      "check": [
+        {"dev":"P","cmd":"display ospf peer brief","expect":["0.0.0.0 GigabitEthernet0/0/0 10.255.0.1 Full","0.0.0.0 GigabitEthernet0/0/1 10.255.0.3 Full"],"attempts":6,"retry_wait":10},
+        {"dev":"PE1","cmd":"display ip routing-table 10.255.0.3","expect":["10.255.0.3/32 OSPF","10.0.12.2"],"same_line":true,"attempts":4},
+        {"dev":"PE2","cmd":"display ip routing-table 10.255.0.1","expect":["10.255.0.1/32 OSPF","10.0.23.1"],"same_line":true,"attempts":4}
+      ],
+      "points": 7
+    },
+    {
+      "id": "s5",
+      "title": "建立两段 LDP 会话",
+      "brief": "为 PE1、P、PE2 设置各自的 LSR ID，取本机 LoopBack0 地址。全局启用 MPLS 和 LDP，再在两段骨干链路的四个接口上启用两项协议。 只在骨干口运行 LDP。",
+      "why": "P 应同时维护两个 LDP 邻居。CE 接入口属于客户侧，无须在这些接口运行 MPLS。",
+      "hints": ["先指定 LSR ID，再进入 MPLS 和 LDP 视图。","全局 mpls 和 mpls ldp 都会进入视图，各执行一次 quit，再进入物理接口。"],
+      "apply": {
+        "PE1": ["system-view","mpls lsr-id 10.255.0.1","mpls","quit","mpls ldp","quit","interface GigabitEthernet0/0/0","mpls","mpls ldp","return"],
+        "P": ["system-view","mpls lsr-id 10.255.0.2","mpls","quit","mpls ldp","quit","interface GigabitEthernet0/0/0","mpls","mpls ldp","quit","interface GigabitEthernet0/0/1","mpls","mpls ldp","return"],
+        "PE2": ["system-view","mpls lsr-id 10.255.0.3","mpls","quit","mpls ldp","quit","interface GigabitEthernet0/0/0","mpls","mpls ldp","return"]
+      },
+      "check": [
+        {"dev":"P","cmd":"display mpls ldp session","expect":["10.255.0.1:0 Operational","10.255.0.3:0 Operational"],"attempts":6,"retry_wait":6},
+        {"dev":"PE1","cmd":"display mpls ldp session","expect":"10.255.0.2:0 Operational"},
+        {"dev":"PE2","cmd":"display mpls ldp session","expect":"10.255.0.2:0 Operational"}
+      ],
+      "points": 8
+    },
+    {
+      "id": "s6",
+      "title": "验证到远端 PE 的公网 LSP",
+      "brief": "分别在 PE1 和 PE2 查找远端 PE 的 /32 FEC，确认下一跳与出接口。在 P 上识别到两端 PE 的隐式空标签。",
+      "why": "直连 ping 仅验证 IP 可达。跨站点转发还需要公网标签路径。出标签 3 表示下游请求次末跳弹出。",
+      "hints": ["标签号由设备动态分配，按目的前缀和出接口关联。","查看 display mpls ldp lsp，查找远端 /32 对应的 NULL/数值和实际下一跳。"],
+      "apply": {"PE1":["display mpls ldp lsp"],"P":["display mpls lsp"],"PE2":["display mpls ldp lsp"]},
+      "check": [
+        {"dev":"PE1","cmd":"display mpls ldp lsp","expect":["10.255.0.3/32 NULL/","10.0.12.2 GE0/0/0"],"same_line":true,"attempts":5,"retry_wait":5},
+        {"dev":"PE2","cmd":"display mpls ldp lsp","expect":["10.255.0.1/32 NULL/","10.0.23.1 GE0/0/0"],"same_line":true,"attempts":5,"retry_wait":5},
+        {"dev":"P","cmd":"display mpls lsp","expect":["10.255.0.1/32 NULL/3 -/GE0/0/0","10.255.0.3/32 NULL/3 -/GE0/0/1"]}
+      ],
+      "points": 5
+    },
+    {
+      "title": "在 PE 上区分 BLUE 与 RED",
+      "brief": "两台 PE 均创建两个 IPv4 VPN 实例。BLUE 的双向 RT 为 65000:10，PE1、PE2 的 RD 分别用 65000:11、65000:12。RED 的双向 RT 为 65000:20，RD 分别用 65000:21、65000:22。GE0/0/1 绑定 BLUE，GE0/0/2 绑定 RED，各使用对应 CE 互联子网的 .1/30。",
+      "why": "每个实例拥有独立路由表。RD 区分 VPNv4 路由，RT 控制两个站点之间的导入与导出。",
+      "hints": ["先绑定实例再配置接口地址。","在 display ip vpn-instance verbose BLUE 和 RED 中逐项核实接口、RD 与双向 RT。"],
+      "apply": {
+        "PE1": ["system-view","ip vpn-instance BLUE","ipv4-family","route-distinguisher 65000:11","vpn-target 65000:10 export-extcommunity","vpn-target 65000:10 import-extcommunity","quit","quit","interface GigabitEthernet0/0/1","ip binding vpn-instance BLUE","ip address 172.16.1.1 30","quit","ip vpn-instance RED","ipv4-family","route-distinguisher 65000:21","vpn-target 65000:20 export-extcommunity","vpn-target 65000:20 import-extcommunity","quit","quit","interface GigabitEthernet0/0/2","ip binding vpn-instance RED","ip address 172.16.3.1 30","quit","return"],
+        "PE2": ["system-view","ip vpn-instance BLUE","ipv4-family","route-distinguisher 65000:12","vpn-target 65000:10 export-extcommunity","vpn-target 65000:10 import-extcommunity","quit","quit","interface GigabitEthernet0/0/1","ip binding vpn-instance BLUE","ip address 172.16.2.1 30","quit","ip vpn-instance RED","ipv4-family","route-distinguisher 65000:22","vpn-target 65000:20 export-extcommunity","vpn-target 65000:20 import-extcommunity","quit","quit","interface GigabitEthernet0/0/2","ip binding vpn-instance RED","ip address 172.16.4.1 30","quit","return"]
+      },
+      "check": [
+        {"dev":"PE1","cmd":"display ip vpn-instance verbose BLUE","expect":["Interfaces : GigabitEthernet0/0/1","Route Distinguisher : 65000:11","Export VPN Targets : 65000:10","Import VPN Targets : 65000:10"],"absent":["65000:20"]},
+        {"dev":"PE1","cmd":"display current-configuration interface GigabitEthernet0/0/1","expect":["ip binding vpn-instance BLUE","ip address 172.16.1.1 255.255.255.252"]},
+        {"dev":"PE1","cmd":"display ip vpn-instance verbose RED","expect":["Interfaces : GigabitEthernet0/0/2","Route Distinguisher : 65000:21","Export VPN Targets : 65000:20","Import VPN Targets : 65000:20"],"absent":["65000:10"]},
+        {"dev":"PE1","cmd":"display current-configuration interface GigabitEthernet0/0/2","expect":["ip binding vpn-instance RED","ip address 172.16.3.1 255.255.255.252"]},
+        {"dev":"PE2","cmd":"display ip vpn-instance verbose BLUE","expect":["Interfaces : GigabitEthernet0/0/1","Route Distinguisher : 65000:12","Export VPN Targets : 65000:10","Import VPN Targets : 65000:10"],"absent":["65000:20"]},
+        {"dev":"PE2","cmd":"display current-configuration interface GigabitEthernet0/0/1","expect":["ip binding vpn-instance BLUE","ip address 172.16.2.1 255.255.255.252"]},
+        {"dev":"PE2","cmd":"display ip vpn-instance verbose RED","expect":["Interfaces : GigabitEthernet0/0/2","Route Distinguisher : 65000:22","Export VPN Targets : 65000:20","Import VPN Targets : 65000:20"],"absent":["65000:10"]},
+        {"dev":"PE2","cmd":"display current-configuration interface GigabitEthernet0/0/2","expect":["ip binding vpn-instance RED","ip address 172.16.4.1 255.255.255.252"]}
+      ],
+      "id": "s7",
+      "points": 12
+    },
+    {
+      "id": "s8",
+      "title": "建立 PE 间的 MP-BGP 会话",
+      "brief": "两端 PE 在 AS 65000 中以 LoopBack0 为源互建 IBGP，分别指定自己的环回地址为 Router ID。两端都激活 VPNv4 地址族，等待指定对端进入 Established。",
+      "why": "公网 IPv4 邻居建立后仍要单独核实 VPNv4 地址族。只有该地址族可以携带本实验的 VPN 路由和标签。",
+      "hints": ["先确认远端环回路由可达，再配置更新源。","在 ipv4-family vpnv4 中启用对端，通过 display bgp vpnv4 all peer 验证。"],
+      "apply": {
+        "PE1": ["system-view","bgp 65000","router-id 10.255.0.1","peer 10.255.0.3 as-number 65000","peer 10.255.0.3 connect-interface LoopBack0","ipv4-family vpnv4","peer 10.255.0.3 enable","return"],
+        "PE2": ["system-view","bgp 65000","router-id 10.255.0.3","peer 10.255.0.1 as-number 65000","peer 10.255.0.1 connect-interface LoopBack0","ipv4-family vpnv4","peer 10.255.0.1 enable","return"]
+      },
+      "check": [
+        {"dev":"PE1","cmd":"display bgp vpnv4 all peer","expect":["10.255.0.3 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"PE2","cmd":"display bgp vpnv4 all peer","expect":["10.255.0.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":8}
+      ],
+      "points": 8
+    },
+    {
+      "title": "开通办公网静态专线",
+      "brief": "HQ1、BR1 各添加一条到对端办公 /24 的静态路由，指向本地 PE。各 PE 在 BLUE 中配置到本地办公 /24 的静态路由，指向本地 CE。在 BGP 的 BLUE 地址族引入静态路由，两端都应学到远端办公前缀。",
+      "why": "专线需要完整的往返路由。只引入客户前缀，保持运营商公网路由表独立。",
+      "hints": ["分别查看两端 PE 上的 BLUE 实例路由表。","本地网段的 Proto 是 Static，远端网段应是 IBGP，下一跳为远端 PE 环回。"],
+      "apply": {
+        "HQ1": ["system-view","ip route-static 192.168.20.0 255.255.255.0 172.16.1.1","return"],
+        "PE1": ["system-view","ip route-static vpn-instance BLUE 192.168.10.0 255.255.255.0 172.16.1.2","bgp 65000","ipv4-family vpn-instance BLUE","import-route static","return"],
+        "BR1": ["system-view","ip route-static 192.168.10.0 255.255.255.0 172.16.2.1","return"],
+        "PE2": ["system-view","ip route-static vpn-instance BLUE 192.168.20.0 255.255.255.0 172.16.2.2","bgp 65000","ipv4-family vpn-instance BLUE","import-route static","return"]
+      },
+      "check": [
+        {"dev":"HQ1","cmd":"display ip routing-table 192.168.20.0","expect":["192.168.20.0/24 Static","172.16.1.1"],"same_line":true},
+        {"dev":"PE1","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.10.0/24 Static","172.16.1.2"],"same_line":true},
+        {"dev":"PE1","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.20.0/24 IBGP","10.255.0.3"],"same_line":true,"attempts":6,"retry_wait":6},
+        {"dev":"BR1","cmd":"display ip routing-table 192.168.10.0","expect":["192.168.10.0/24 Static","172.16.2.1"],"same_line":true},
+        {"dev":"PE2","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.20.0/24 Static","172.16.2.2"],"same_line":true},
+        {"dev":"PE2","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.10.0/24 IBGP","10.255.0.1"],"same_line":true,"attempts":6,"retry_wait":6}
+      ],
+      "id": "s9",
+      "points": 10
+    },
+    {
+      "title": "用 EBGP 接入生产网",
+      "brief": "HQ2 属于 AS 65101，BR2 属于 AS 65102。两台 CE 都用本地生产网关作为 Router ID，与本地 PE 的直连接口建立 EBGP，精确发布本地生产 /24。在 PE 的 RED 实例地址族与相应 CE 建邻。",
+      "why": "PE 把从生产 CE 学到的路由放入 RED，通过 VPNv4 传递给另一侧。",
+      "hints": ["两端的客户 AS 号不同。核对 CE 邻居与 PE 所属地址族。","在 PE 使用 display bgp vpnv4 vpn-instance RED peer 检查，CE 侧使用 display bgp peer。"],
+      "apply": {
+        "HQ2": ["system-view","bgp 65101","router-id 192.168.30.1","peer 172.16.3.1 as-number 65000","ipv4-family unicast","network 192.168.30.0 255.255.255.0","return"],
+        "PE1": ["system-view","bgp 65000","ipv4-family vpn-instance RED","peer 172.16.3.2 as-number 65101","return"],
+        "BR2": ["system-view","bgp 65102","router-id 192.168.40.1","peer 172.16.4.1 as-number 65000","ipv4-family unicast","network 192.168.40.0 255.255.255.0","return"],
+        "PE2": ["system-view","bgp 65000","ipv4-family vpn-instance RED","peer 172.16.4.2 as-number 65102","return"]
+      },
+      "check": [
+        {"dev":"HQ2","cmd":"display bgp peer","expect":["172.16.3.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"PE1","cmd":"display bgp vpnv4 vpn-instance RED peer","expect":["172.16.3.2 4 65101","Established"],"same_line":true,"attempts":6,"retry_wait":8},
+        {"dev":"PE1","cmd":"display ip routing-table vpn-instance RED","expect":["192.168.30.0/24 EBGP","172.16.3.2"],"same_line":true,"attempts":5,"retry_wait":4},
+        {"dev":"BR2","cmd":"display bgp peer","expect":["172.16.4.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+        {"dev":"PE2","cmd":"display bgp vpnv4 vpn-instance RED peer","expect":["172.16.4.2 4 65102","Established"],"same_line":true,"attempts":6,"retry_wait":8},
+        {"dev":"PE2","cmd":"display ip routing-table vpn-instance RED","expect":["192.168.40.0/24 EBGP","172.16.4.2"],"same_line":true,"attempts":5,"retry_wait":4}
+      ],
+      "id": "s10",
+      "points": 12
+    },
+    {
+      "title": "核对标签并验收路由隔离",
+      "brief": "检查每个远端客户前缀的 VPN 标签、PE 下一跳和 CE 的 EBGP 路由。BLUE 不能出现生产前缀，RED 不能出现办公前缀。P 必须具备两端 PE 的骨干环回路由，不能出现四个客户 /24 或四个接入 /30。",
+      "why": "跨站点连通与业务隔离需要同时成立。每个 VPN 的远端路由应指向对端 PE，并带有可用的出标签。",
+      "hints": ["在每台 PE 对照两张实例表，再查看 P 上的公网表。","使用 display bgp vpnv4 all routing-table label 核实带 *>i 的远端前缀与出标签。"],
+      "apply": {
+        "HQ2": ["display ip routing-table 192.168.40.0"],
+        "PE1": ["display ip routing-table vpn-instance RED","display ip routing-table vpn-instance BLUE","display bgp vpnv4 all routing-table label"],
+        "BR2": ["display ip routing-table 192.168.30.0"],
+        "PE2": ["display ip routing-table vpn-instance RED","display ip routing-table vpn-instance BLUE","display bgp vpnv4 all routing-table label"],
+        "P": ["display ip routing-table"]
+      },
+      "check": [
+        {"dev":"HQ2","cmd":"display ip routing-table 192.168.40.0","expect":["192.168.40.0/24 EBGP","172.16.3.1"],"same_line":true,"attempts":6,"retry_wait":6},
+        {"dev":"PE1","cmd":"display ip routing-table vpn-instance RED","expect":["192.168.40.0/24 IBGP","10.255.0.3"],"same_line":true,"absent":["192.168.10.0/24","192.168.20.0/24"]},
+        {"dev":"PE1","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.20.0/24 IBGP","10.255.0.3"],"same_line":true,"absent":["192.168.30.0/24","192.168.40.0/24"]},
+        {"dev":"PE1","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.40.0","10.255.0.3","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+        {"dev":"PE1","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.20.0","10.255.0.3","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+        {"dev":"BR2","cmd":"display ip routing-table 192.168.30.0","expect":["192.168.30.0/24 EBGP","172.16.4.1"],"same_line":true,"attempts":6,"retry_wait":6},
+        {"dev":"PE2","cmd":"display ip routing-table vpn-instance RED","expect":["192.168.30.0/24 IBGP","10.255.0.1"],"same_line":true,"absent":["192.168.10.0/24","192.168.20.0/24"]},
+        {"dev":"PE2","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.10.0/24 IBGP","10.255.0.1"],"same_line":true,"absent":["192.168.30.0/24","192.168.40.0/24"]},
+        {"dev":"PE2","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.30.0","10.255.0.1","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+        {"dev":"PE2","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.10.0","10.255.0.1","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+        {"dev":"P","cmd":"display ip routing-table","expect":["Routing Tables: Public","10.255.0.1/32 OSPF","10.255.0.3/32 OSPF"],"absent":["192.168.10.0/24","192.168.20.0/24","192.168.30.0/24","192.168.40.0/24","172.16.1.0/30","172.16.2.0/30","172.16.3.0/30","172.16.4.0/30"]}
+      ],
+      "id": "s11",
+      "points": 9
+    },
+    {
+      "title": "验收两个方向的六台 PC",
+      "brief": "分别用 HQ1、BR1 的办公网关地址作为源访问对端两台办公 PC，用 HQ2、BR2 的生产网关地址作为源访问对端生产 PC。六条路径每次 3 包，全部零丢包。",
+      "why": "使用客户网段的源地址可以同时验证跨站点去程、对端接入 VLAN、PC 网关和回程路由。",
+      "hints": ["办公 PC 尾号为 .11、.12，生产 PC 尾号为 .11。","使用 ping -a 本地 LAN 网关 -c 3 远端 PC 地址。默认源可能是未发布的 CE 互联地址。"],
+      "apply": {
+        "HQ1": ["ping -a 192.168.10.1 -c 3 192.168.20.11","ping -a 192.168.10.1 -c 3 192.168.20.12"],
+        "HQ2": ["ping -a 192.168.30.1 -c 3 192.168.40.11"],
+        "BR1": ["ping -a 192.168.20.1 -c 3 192.168.10.11","ping -a 192.168.20.1 -c 3 192.168.10.12"],
+        "BR2": ["ping -a 192.168.40.1 -c 3 192.168.30.11"]
+      },
+      "check": [
+        {"dev":"HQ1","cmd":"ping -a 192.168.10.1 -c 3 192.168.20.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+        {"dev":"HQ1","cmd":"ping -a 192.168.10.1 -c 3 192.168.20.12","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+        {"dev":"HQ2","cmd":"ping -a 192.168.30.1 -c 3 192.168.40.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+        {"dev":"BR1","cmd":"ping -a 192.168.20.1 -c 3 192.168.10.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+        {"dev":"BR1","cmd":"ping -a 192.168.20.1 -c 3 192.168.10.12","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+        {"dev":"BR2","cmd":"ping -a 192.168.40.1 -c 3 192.168.30.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20}
+      ],
+      "id": "s12",
+      "points": 8
+    }
+  ],
+  "training": {
+    "minutes": 150,
+    "symptom": "总部 PC2 无法访问网关，办公网跨站通信异常，生产网分支收不到总部的前缀。请恢复这三项业务，同时保留原有的标签路径和路由隔离。",
+    "faults": [
+      {
+        "title": "恢复总部第二台办公终端",
+        "brief": "总部 PC2 无法访问本网关，PC1 正常。恢复 PC2 与 HQ1 的通信，保留同交换机上其他终端的接入。",
+        "why": "同网段其他终端正常时，先比较终端所在端口与上行链路的 VLAN 成员关系。",
+        "hints": ["核对 PC2 的网关和接入口。","在 ASW1 对比 1、2 口的默认 VLAN。"],
+        "points": 20,
+        "inject": {"ASW1":["system-view","vlan 99","quit","interface GigabitEthernet0/0/2","port default vlan 99","return"]},
+        "apply": {"ASW1":["system-view","interface GigabitEthernet0/0/2","port default vlan 10","quit","undo vlan 99","return"]},
+        "check": [
+          {"dev":"ASW1","cmd":"display current-configuration interface GigabitEthernet0/0/2","expect":["port link-type access","port default vlan 10"]},
+          {"dev":"HQ1","cmd":"ping -c 3 192.168.10.12","expect":"0.00% packet loss","timeout":20}
+        ],
+        "keep": [
+          {"dev":"HQ1","cmd":"ping -c 3 192.168.10.11","expect":"0.00% packet loss","timeout":20},
+          {"dev":"HQ2","cmd":"ping -c 3 192.168.30.11","expect":"0.00% packet loss","timeout":20}
+        ],
+        "id": "s1"
+      },
+      {
+        "title": "恢复办公网跨站回程",
+        "brief": "两个园区的办公网关不能互通。分支办公终端可以访问本地网关。修复跨站路由，往返测试使用 PC1 和 PC4。",
+        "why": "站点内部可达时，需要逐段核实 CE 去程、PE 实例表和对端 CE 回程。",
+        "hints": ["对照 HQ1 和 BR1 的客户侧路由表。","从 BR1 查 192.168.10.0/24，核实指向 PE2 的下一跳。"],
+        "points": 25,
+        "inject": {"BR1":["system-view","undo ip route-static 192.168.10.0 255.255.255.0 172.16.2.1","return"]},
+        "apply": {"BR1":["system-view","ip route-static 192.168.10.0 255.255.255.0 172.16.2.1","return"]},
+        "check": [
+          {"dev":"BR1","cmd":"display ip routing-table 192.168.10.0","expect":["192.168.10.0/24 Static","172.16.2.1"],"same_line":true},
+          {"dev":"HQ1","cmd":"ping -a 192.168.10.1 -c 3 192.168.20.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+          {"dev":"BR1","cmd":"ping -a 192.168.20.1 -c 3 192.168.10.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20}
+        ],
+        "keep": [
+          {"dev":"PE1","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.20.0/24 IBGP","10.255.0.3"],"same_line":true,"attempts":6,"retry_wait":6},
+          {"dev":"PE2","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.10.0/24 IBGP","10.255.0.1"],"same_line":true,"attempts":6,"retry_wait":6},
+          {"dev":"BR1","cmd":"ping -c 3 192.168.20.11","expect":"0.00% packet loss","timeout":20}
+        ],
+        "id": "s2"
+      },
+      {
+        "title": "恢复生产网路由发布",
+        "brief": "生产网两端 CE 的邻居均在线，分支没有到总部生产网的路由。修复前缀传播，两侧生产终端都应可达。",
+        "why": "BGP 邻居状态正常时，应检查本地起源、实例导入和对端学习的路由。",
+        "hints": ["从分支向总部逐跳追溯缺失的生产前缀。","检查 HQ2 的 IPv4 单播地址族是否发布 192.168.30.0/24。"],
+        "points": 30,
+        "inject": {"HQ2":["system-view","bgp 65101","ipv4-family unicast","undo network 192.168.30.0 255.255.255.0","return"]},
+        "apply": {"HQ2":["system-view","bgp 65101","ipv4-family unicast","network 192.168.30.0 255.255.255.0","return"]},
+        "check": [
+          {"dev":"HQ2","cmd":"display bgp routing-table","expect":"*> 192.168.30.0 0.0.0.0","attempts":4},
+          {"dev":"BR2","cmd":"display ip routing-table 192.168.30.0","expect":["192.168.30.0/24 EBGP","172.16.4.1"],"same_line":true,"attempts":6,"retry_wait":6},
+          {"dev":"HQ2","cmd":"ping -a 192.168.30.1 -c 3 192.168.40.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+          {"dev":"BR2","cmd":"ping -a 192.168.40.1 -c 3 192.168.30.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20}
+        ],
+        "keep": [
+          {"dev":"HQ2","cmd":"display bgp peer","expect":["172.16.3.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+          {"dev":"BR2","cmd":"display bgp peer","expect":["172.16.4.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12}
+        ],
+        "id": "s3"
+      },
+      {
+        "title": "复核专线隔离与全部终端",
+        "brief": "复查两个 VPN 的路由、标签和公网隔离，确认四台办公 PC 与两台生产 PC 跨站点均可达。",
+        "why": "修复后要一起检查隔离、回程与现有业务，避免临时补路由造成业务互串。",
+        "hints": ["按业务网段核对两张实例表。","查询两端 PE 的 VPN 标签，使用带源 ping 测试六台 PC。"],
+        "points": 25,
+        "inject": {},
+        "apply": {
+          "HQ1": ["ping -a 192.168.10.1 -c 3 192.168.20.11","ping -a 192.168.10.1 -c 3 192.168.20.12"],
+          "HQ2": ["ping -a 192.168.30.1 -c 3 192.168.40.11"],
+          "BR1": ["ping -a 192.168.20.1 -c 3 192.168.10.11","ping -a 192.168.20.1 -c 3 192.168.10.12"],
+          "BR2": ["ping -a 192.168.40.1 -c 3 192.168.30.11"]
+        },
+        "check": [
+          {"dev":"HQ1","cmd":"ping -a 192.168.10.1 -c 3 192.168.20.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+          {"dev":"HQ1","cmd":"ping -a 192.168.10.1 -c 3 192.168.20.12","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+          {"dev":"HQ2","cmd":"ping -a 192.168.30.1 -c 3 192.168.40.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+          {"dev":"BR1","cmd":"ping -a 192.168.20.1 -c 3 192.168.10.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+          {"dev":"BR1","cmd":"ping -a 192.168.20.1 -c 3 192.168.10.12","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20},
+          {"dev":"BR2","cmd":"ping -a 192.168.40.1 -c 3 192.168.30.11","expect":["3 packet(s) received","0.00% packet loss"],"timeout":20}
+        ],
+        "keep": [
+          {"dev":"HQ2","cmd":"display ip routing-table 192.168.40.0","expect":["192.168.40.0/24 EBGP","172.16.3.1"],"same_line":true,"attempts":6,"retry_wait":6},
+          {"dev":"PE1","cmd":"display ip routing-table vpn-instance RED","expect":["192.168.40.0/24 IBGP","10.255.0.3"],"same_line":true,"absent":["192.168.10.0/24","192.168.20.0/24"]},
+          {"dev":"PE1","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.20.0/24 IBGP","10.255.0.3"],"same_line":true,"absent":["192.168.30.0/24","192.168.40.0/24"]},
+          {"dev":"PE1","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.40.0","10.255.0.3","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+          {"dev":"PE1","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.20.0","10.255.0.3","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+          {"dev":"BR2","cmd":"display ip routing-table 192.168.30.0","expect":["192.168.30.0/24 EBGP","172.16.4.1"],"same_line":true,"attempts":6,"retry_wait":6},
+          {"dev":"PE2","cmd":"display ip routing-table vpn-instance RED","expect":["192.168.30.0/24 IBGP","10.255.0.1"],"same_line":true,"absent":["192.168.10.0/24","192.168.20.0/24"]},
+          {"dev":"PE2","cmd":"display ip routing-table vpn-instance BLUE","expect":["192.168.10.0/24 IBGP","10.255.0.1"],"same_line":true,"absent":["192.168.30.0/24","192.168.40.0/24"]},
+          {"dev":"PE2","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.30.0","10.255.0.1","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+          {"dev":"PE2","cmd":"display bgp vpnv4 all routing-table label","expect":["*>i 192.168.10.0","10.255.0.1","NULL/"],"same_line":true,"absent":["NULL/NULL"]},
+          {"dev":"P","cmd":"display ip routing-table","expect":["Routing Tables: Public","10.255.0.1/32 OSPF","10.255.0.3/32 OSPF"],"absent":["192.168.10.0/24","192.168.20.0/24","192.168.30.0/24","192.168.40.0/24","172.16.1.0/30","172.16.2.0/30","172.16.3.0/30","172.16.4.0/30"]},
+          {"dev":"PE1","cmd":"display bgp vpnv4 all peer","expect":["10.255.0.3 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":12},
+          {"dev":"PE2","cmd":"display bgp vpnv4 all peer","expect":["10.255.0.1 4 65000","Established"],"same_line":true,"attempts":6,"retry_wait":8},
+          {"dev":"P","cmd":"display mpls ldp session","expect":["10.255.0.1:0 Operational","10.255.0.3:0 Operational"],"attempts":6,"retry_wait":6},
+          {"dev":"PE1","cmd":"display mpls ldp session","expect":"10.255.0.2:0 Operational"},
+          {"dev":"PE2","cmd":"display mpls ldp session","expect":"10.255.0.2:0 Operational"}
+        ],
+        "id": "s4"
+      }
+    ]
+  },
+  "verified": {"ok":true,"model":"AR2220 / S5700 / PC","checks":69}
+}

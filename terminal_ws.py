@@ -143,6 +143,11 @@ def _release_session(port):
         ACTIVE_PORTS.discard(port)
 
 
+def is_active(port):
+    with ACTIVE_LOCK:
+        return port in ACTIVE_PORTS
+
+
 def _decode_message(opcode, payload):
     if opcode != 1:
         raise FrameError("只支持文本消息", 1003)

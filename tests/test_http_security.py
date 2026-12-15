@@ -105,6 +105,22 @@ class LocalApiSecurityTests(unittest.TestCase):
                 status, _ = self.request("GET", path)
                 self.assertEqual(status, 200)
 
+    def test_build_returns_renderable_lab_and_resets_observations(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(app, "WORK_DIR", folder), \
+                mock.patch.dict(os.environ, {"ENSP_LAB_NO_OPEN": "1"}), mock.patch.object(app, "probe", return_value=False):
+            lab_id = "hcie-bgp-policy"
+            app.write_json(app.progress_path(lab_id), {"done": ["s1", "s8"], "observed": {"s8": 42}})
+            status, data = self.request("POST", f"/api/lab/{lab_id}/build", {}, token=self.session_token())
+            self.assertEqual(status, 200)
+            self.assertEqual(data["lab"]["id"], lab_id)
+            self.assertEqual(data["progress"]["done"], ["s1"])
+            self.assertNotIn("observed", data["progress"])
+            self.assertTrue(data["lab"]["steps"][7]["transient"])
+            self.assertNotIn("apply", data["lab"]["steps"][0])
+            self.assertEqual(set(data["ports"]), {d["name"] for d in data["lab"]["devices"]})
+            self.assertTrue(os.path.isfile(data["topo"]))
+            self.assertEqual(app.read_state(lab_id)["lab"], lab_id)
+
     def test_ai_provider_config_is_saved_and_response_never_contains_the_key(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(
                 local_config, "PATH", os.path.join(folder, "config.json")):

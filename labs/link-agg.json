@@ -85,7 +85,7 @@
       "check": [
         {
           "dev": "SW1",
-          "cmd": "display interface description | include GE0/0/1",
+          "cmd": "display interface description | include GE0/0/1[ ]",
           "expect": "to-SW2-EthTrunk-member1"
         }
       ],

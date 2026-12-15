@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -22,7 +23,7 @@ import doctor as doctor_mod
 import local_config
 import studio
 import terminal_ws
-from ensp_kit import MODELS, Vrp, build_topo, device_lock
+from ensp_kit import MODELS, Vrp, build_topo, device_lock, layout
 from learning import build_review_plan
 from vrp_config import build_expected, compare_config, parse_config
 from vrp_security import READ_ONLY_RE, clean_command, clean_plan, resource_path, safe_id
@@ -31,6 +32,9 @@ SESSION_TOKEN = secrets.token_urlsafe(32)
 JSON_LOCK = threading.RLock()
 LAB_LOCKS = {}
 LAB_LOCKS_GUARD = threading.Lock()
+# Bound concurrent local console status checks across all browser windows.
+STATUS_WORKERS = ThreadPoolExecutor(max_workers=12, thread_name_prefix="coach-status")
+INTERFACE_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="coach-interfaces")
 
 
 @contextlib.contextmanager
@@ -60,6 +64,36 @@ MIME = {
     ".png": "image/png",
     ".ico": "image/x-icon",
 }
+
+
+def training_modes(lab):
+    if not isinstance(lab.get("training"), dict):
+        return {}
+    key = lab["id"]
+    return {"practice": key, "timed": key + "-timed", "troubleshoot": key + "-troubleshoot"}
+
+
+def training_lab(lab, mode):
+    """Share one wiring diagram, with separate builds and records for each mode."""
+    modes = training_modes(lab)
+    spec = lab.pop("training")
+    lab.update(id=modes[mode], modes=modes, mode=mode)
+    if mode == "timed":
+        lab.update(title=lab["title"] + " · 模拟考", minutes=spec["minutes"])
+    elif mode == "troubleshoot":
+        base, inject = {}, {}
+        for step in lab["steps"]:
+            for name, lines in step["apply"].items():
+                if lines and lines[0] == "system-view":
+                    base.setdefault(name, []).extend(lines)
+        for task in spec["faults"]:
+            for name, lines in task.pop("inject").items():
+                inject.setdefault(name, []).extend(lines)
+        lab.update(title=lab["title"] + " · 故障排查", minutes=45, steps=spec["faults"], verify_baseline=True,
+                   base=base, inject=inject, symptom=spec["symptom"], intro=spec["symptom"],
+                   subtitle="同时处理三起业务故障，并复核正常业务和专线隔离。")
+        lab.pop("verified", None)
+    return lab
 
 
 def list_labs():
@@ -101,6 +135,7 @@ def list_labs():
                                  and lab["verified"].get("ok")),
                 "syllabus": lab.get("syllabus", []),
                 "mode": lab.get("mode", ""),
+                "modes": training_modes(lab) if folder == LABS_DIR else {},
                 "variantTitle": lab.get("variant_title", ""),
                 "sandbox": bool(lab.get("sandbox")),
             })
@@ -121,9 +156,16 @@ def _apply_variant(lab, variant):
 
 def get_lab(lab_id):
     try:
+        lab_id = safe_id(lab_id)
         paths = [resource_path(folder, lab_id) for folder in (LABS_DIR, GEN_DIR)]
     except (ValueError, TypeError):
         return None
+    parent, _, mode = lab_id.rpartition("-")
+    if parent and mode in ("timed", "troubleshoot") and not any(os.path.isfile(p) for p in paths):
+        paths = [resource_path(LABS_DIR, parent)]
+        lab_id = parent
+    else:
+        mode = "practice"
     for p in paths:
         if not os.path.exists(p):
             continue
@@ -140,6 +182,10 @@ def get_lab(lab_id):
             safe_id(lab["id"])
         except (ValueError, KeyError, TypeError):
             return None
+        if os.path.dirname(p) == os.path.realpath(LABS_DIR) and training_modes(lab):
+            return training_lab(lab, mode)
+        if mode != "practice":
+            return None
         variants = lab.get("variants")
         if isinstance(variants, list) and variants:
             state = read_json(state_path(lab["id"]), {})
@@ -152,11 +198,30 @@ def get_lab(lab_id):
 
 
 def public_lab(lab):
-    d = {k: v for k, v in lab.items() if k not in ("base", "inject", "variants")}
+    d = {k: v for k, v in lab.items() if k not in ("base", "inject", "variants", "training")}
+    devices, links, errors = studio.validate_topology(lab.get("devices"), lab.get("links", []))
+    if errors:
+        d["devices"] = [dict(device) for device in lab.get("devices", [])]
+        d["links"] = lab.get("links", [])
+        layout(d["devices"], d["links"])
+    else:
+        d["devices"], d["links"] = devices, links
+
+    def focus_devices(step):
+        if lab.get("mode") == "troubleshoot":
+            return []
+        names = set(step.get("apply") or {})
+        names.update(c.get("dev") for c in step.get("check", []) if isinstance(c, dict))
+        return [device["name"] for device in d["devices"] if device["name"] in names]
+
+    hidden = {"apply", "hints", "check", "keep", "inject"}
+    if lab.get("mode") == "timed":
+        hidden.add("why")
     d["steps"] = [
-        {k: v for k, v in s.items() if k not in ("apply", "hints", "check", "keep")}
+        {k: v for k, v in s.items() if k not in hidden}
         | {"checks": len(s.get("check", [])) + len(s.get("keep", []) or []),
-           "hintTotal": len(s.get("hints", []) or [])}
+           "hintTotal": 0 if lab.get("mode") == "timed" else len(s.get("hints", []) or []),
+           "focusDevices": focus_devices(s)}
         for s in lab["steps"]
     ]
     return d
@@ -235,24 +300,114 @@ def penalty_of(s):
     return PENALTY.get(s.get("hint", 0), 0)
 
 
+def start_attempt(lab):
+    if lab.get("mode") != "timed":
+        return {"ok": False, "error": "请选择限时模拟考"}
+    key = lab["id"]
+    with lab_lock(key):
+        st = read_state(key)
+        if not st or not st.get("built_at"):
+            return {"ok": False, "error": "请先搭建本次考试的拓扑"}
+        progress = read_progress(key)
+        attempt = progress.get("attempt") or {}
+        if attempt.get("built_at") == st["built_at"]:
+            return {"ok": True, "progress": progress}
+        expected = {d["name"] for d in lab["devices"] if MODELS[d["model"]]["console"]}
+        ports = {st["ports"].get(name) for name in expected}
+        if not ports or len(ports) != len(expected) or not all(STATUS_WORKERS.map(probe, ports)):
+            return {"ok": False, "error": "请启动 eNSP 设备，等所有控制台在线后再开始考试"}
+        now = time.time()
+        progress = {"done": [], "spent": {}, "attempt": {
+            "started": now, "deadline": now + lab["minutes"] * 60,
+            "built_at": st["built_at"], "results": {}}}
+        write_json(progress_path(key), progress)
+        return {"ok": True, "progress": progress}
+
+
+def _attempt_error(attempt, st):
+    if not attempt or attempt.get("built_at") != st.get("built_at"):
+        return "请在模拟考页面点击「开始考试」"
+    if attempt.get("grade"):
+        return "本次考试已交卷，重新搭建可再考一次"
+    if time.time() >= attempt["deadline"]:
+        return "考试已到时，按截止前完成的检查计分"
+    return ""
+
+
+def _timed_check(lab, step, st):
+    key = lab["id"]
+    attempt = read_progress(key).get("attempt")
+    issue = _attempt_error(attempt, st)
+    if issue:
+        return {"ok": False, "error": issue, "results": []}
+    result = run_checks(lab, step, record=False, source="check")
+    if result.get("error"):
+        return result
+    # A console command can finish after submission, timeout, or a fresh build.
+    with lab_lock(key):
+        progress = read_progress(key)
+        current = progress.get("attempt")
+        issue = _attempt_error(current, st)
+        if issue or current["started"] != attempt["started"]:
+            return {"ok": False, "error": issue or "考试场次已变更", "results": []}
+        sid = step["id"]
+        current["results"][sid] = {
+            "ok": result["ok"], "at": time.time(),
+            "fails": [f"{r['dev']} {r['cmd']}" for r in result["results"] if not r["pass"]]}
+        progress["done"] = [s["id"] for s in lab["steps"]
+                            if current["results"].get(s["id"], {}).get("ok")]
+        write_json(progress_path(key), progress)
+        return {**result, "progress": progress}
+
+
 def grade(lab):
+    if lab.get("mode") == "timed":
+        with lab_lock(lab["id"]):
+            return _grade(lab)
+    return _grade(lab)
+
+
+def _grade(lab):
     if lab.get("sandbox") or lab.get("mode") == "sandbox":
         return {"ok": False, "error": "沙箱实验不计分，请使用检查、终端或快照功能"}
     st = read_state(lab["id"])
     if not st:
         return {"ok": False, "error": "还没搭环境，交不了卷"}
-    if not any(probe(d["port"], 0.3) for d in st.get("devices", []) if d.get("port")):
-        return {"ok": False, "error": "一台设备都没起来，先在 eNSP 里启动设备再交卷"}
     prog = read_progress(lab["id"])
+    timed = lab.get("mode") == "timed"
+    if timed:
+        attempt = prog.get("attempt") or {}
+        if not st.get("built_at") or attempt.get("built_at") != st["built_at"]:
+            return {"ok": False, "error": "请先开始本次模拟考"}
+        if attempt.get("grade"):
+            return attempt["grade"]
+    elif not any(probe(d["port"], 0.3) for d in st.get("devices", []) if d.get("port")):
+        return {"ok": False, "error": "一台设备都没起来，先在 eNSP 里启动设备再交卷"}
     steps = lab.get("steps") or []
     if not steps:
         return {"ok": False, "error": "这个实验没有步骤，交不了卷"}
-    per = 100.0 / len(steps)
+    weighted = all(type(s.get("points")) is int and s["points"] > 0 for s in steps) and sum(
+        s["points"] for s in steps) == 100
     rows = []
     total = 0.0
     for s in steps:
+        per = s["points"] if weighted else 100.0 / len(steps)
         sp = prog.get("spent", {}).get(s["id"], {})
-        r = run_checks(lab, s, record=False, source="grade")
+        if timed:
+            saved = attempt["results"].get(s["id"])
+            if saved and attempt["started"] <= saved["at"] < attempt["deadline"]:
+                r, fails = saved, saved["fails"]
+            else:
+                r, fails = {"ok": False}, ["限时内未完成检查"]
+        elif s.get("transient"):
+            evidence = prog.get("observed", {})
+            passed = bool(st.get("built_at") and isinstance(evidence, dict)
+                          and evidence.get(s["id"]) == st["built_at"])
+            r = {"ok": passed, "results": []}
+            fails = [] if passed else ["需在本次搭建中按步骤完成并检查这个中间状态"]
+        else:
+            r = run_checks(lab, s, record=False, source="grade")
+            fails = [f"{x['dev']} {x['cmd']}" for x in r.get("results", []) if not x["pass"]]
         if r.get("error"):
             return {"ok": False, "error": r["error"]}
         pen = penalty_of(sp)
@@ -264,13 +419,18 @@ def grade(lab):
         rows.append({
             "id": s["id"], "title": s["title"], "full": round(per, 1), "score": sc,
             "pass": r["ok"], "penalty": round(pen * 100), "penalty_reason": reason,
-            "fails": [f"{x['dev']} {x['cmd']}" for x in r["results"] if not x["pass"]],
+            "fails": fails,
         })
     total = round(total, 1)
     res = {"ok": True, "score": total, "full": 100, "rows": rows, "at": time.time(),
            "grade": "A" if total >= 90 else "B" if total >= 75 else "C" if total >= 60 else "D",
            "passed": total >= 60}
     with JSON_LOCK:
+        if timed:
+            res.update(timed=True, elapsed=round(min(res["at"], attempt["deadline"]) - attempt["started"]),
+                       expired=res["at"] >= attempt["deadline"])
+            attempt["grade"] = res
+            write_json(progress_path(lab["id"]), prog)
         g = read_json(GRADES, {})
         if not isinstance(g, dict):
             g = {}
@@ -388,22 +548,6 @@ def _ensure_maximized(timeout=20):
     return None
 
 
-def _ensp_running():
-    return _ensp_hwnd() is not None
-
-
-def _kill_ensp():
-    import subprocess
-    try:
-        subprocess.run(["taskkill", "/IM", "eNSP_Client.exe", "/F"],
-                       capture_output=True, timeout=10,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        time.sleep(2.5)
-        return True
-    except Exception:
-        return False
-
-
 CMD_BAD = re.compile(r"Error:|Unrecognized command|Incomplete command|Wrong parameter|Too many parameters")
 
 def _bad_lines(line, out):
@@ -466,23 +610,43 @@ def _inject_lab(lab):
         return {"ok": True, "already": True}
     rep = []
     if base and not st.get("based"):
-        for dev, cmds in base.items():
+        def configure_base(item):
+            dev, cmds = item
             port = st["ports"].get(dev)
             if not port or not probe(port, 0.3):
-                rep.append({"dev": dev, "ok": False, "error": "设备没起来", "phase": "base"})
-                continue
+                return {"dev": dev, "ok": False, "error": "设备没起来", "phase": "base"}
             try:
+                if lab.get("verify_baseline") and not prompt_ready(port, 120):
+                    raise RuntimeError("控制台尚未就绪")
                 bad = _push_cmds(port, cmds)
                 audit_commands(lab["id"], dev, cmds, "base", not bad)
-                rep.append({"dev": dev, "ok": not bad, "phase": "base",
-                            "error": "；".join(bad)})
+                return {"dev": dev, "ok": not bad, "phase": "base", "error": "、".join(bad)}
             except Exception as e:
-                rep.append({"dev": dev, "ok": False, "error": str(e), "phase": "base"})
+                return {"dev": dev, "ok": False, "error": str(e), "phase": "base"}
+
+        if lab.get("verify_baseline"):
+            # Each router keeps its own command order. No fault starts until all are ready.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                rep.extend(pool.map(configure_base, base.items()))
+        else:
+            rep.extend(map(configure_base, base.items()))
         if not all(r["ok"] for r in rep):
             return {"ok": False, "error": "基础配置没下发成功，先看 report", "report": rep}
         st["based"] = True
         write_json(state_path(lab["id"]), st)
         time.sleep(1)
+    if lab.get("verify_baseline") and not st.get("baseline_ok"):
+        # Check the control plane before the end-to-end tests on a fresh build.
+        final = lab["steps"][-1]
+        checks = sorted(final["keep"], key=lambda c: 0 if "ldp session" in c["cmd"] else
+                        1 if "vpnv4 all peer" in c["cmd"] else 2)
+        checks = [dict(c, attempts=6, retry_wait=12) if "ldp session" in c["cmd"] else c for c in checks]
+        baseline = run_checks(lab, {"check": checks + final["check"]}, record=False, source="baseline")
+        if not baseline["ok"]:
+            return {"ok": False, "error": "基础网络尚未全部连通，等待协议收敛后重试布置",
+                    "report": baseline["results"]}
+        st["baseline_ok"] = True
+        write_json(state_path(lab["id"]), st)
     for dev, cmds in inject.items():
         port = st["ports"].get(dev)
         if not port or not probe(port, 0.3):
@@ -505,6 +669,11 @@ def _inject_lab(lab):
     return {"ok": True, "report": rep}
 
 
+def sibling_ports(lab):
+    return {port for lid in lab.get("modes", {}).values() if lid != lab["id"]
+            for port in (read_state(lid) or {}).get("ports", {}).values() if port}
+
+
 def build(lab):
     variants = [v for v in lab.get("variants") or [] if isinstance(v, dict)]
     variant_changed = False
@@ -514,9 +683,21 @@ def build(lab):
         choices = [v for v in variants if v.get("id") != previous] or variants
         lab = _apply_variant(lab, random.choice(choices))
         variant_changed = lab.get("variant_id", "") != (previous or "")
+    # Validate the actual variant and resolve any unspecified interfaces before
+    # touching the previous project or its console/grade state.
+    devices, links, errors = studio.validate_topology(lab.get("devices"), lab.get("links", []))
+    if errors:
+        raise ValueError("接线检查未通过。" + "；".join(errors))
+    lab = dict(lab, devices=devices, links=links)
     # 上一次没退干净的设备还占着 2000+ 的 console 口时，从最大的那个端口后面开始分配，避免端口打架
     busy = [p for p in range(2000, 2101) if probe(p, 0.03)]
     base_port = (max(busy) + 1) if busy else 2000
+    # Inactive projects can be reopened. Do not reuse a sibling mode's consoles.
+    if lab.get("modes"):
+        taken = sibling_ports(lab)
+        count = sum(bool(MODELS[d["model"]]["console"]) for d in devices)
+        while taken.intersection(range(base_port, base_port + count)):
+            base_port += 1
     xml, devices = build_topo(lab, base_port)
     path = resource_path(WORK_DIR, lab["id"], ".topo")
     with open(path, "w", encoding="gb18030", newline="\r\n") as f:
@@ -533,6 +714,15 @@ def build(lab):
         "variant_title": lab.get("variant_title", ""),
     }
     write_json(state_path(lab["id"]), st)
+    if lab.get("mode") == "timed" or lab.get("verify_baseline"):
+        write_json(progress_path(lab["id"]), {"done": [], "spent": {}})
+    transient = {s["id"] for s in lab.get("steps", []) if s.get("transient")}
+    if transient and not variant_changed:
+        with JSON_LOCK:
+            prog = read_progress(lab["id"])
+            prog["done"] = [sid for sid in prog["done"] if sid not in transient]
+            prog.pop("observed", None)
+            write_json(progress_path(lab["id"]), prog)
     if variant_changed:
         # 变体可能拥有同样的步骤 ID，但目标状态已经不同，旧进度和成绩不能沿用。
         with JSON_LOCK:
@@ -545,8 +735,8 @@ def build(lab):
                 write_json(GRADES, grades)
     opened = False
     if not os.environ.get("ENSP_LAB_NO_OPEN"):
-        if _ensp_running() and not busy:
-            _kill_ensp()
+        # An idle eNSP window can still contain an unsaved project. Let the
+        # native client handle switching projects and any save prompt.
         try:
             install = doctor_mod.find_ensp()
             if install:
@@ -580,11 +770,17 @@ def status(lab_id):
         return {"built": False, "devices": []}
     if not st or not isinstance(st.get("devices"), list):
         return {"built": False, "devices": []}
-    devs = []
-    for d in st["devices"]:
-        devs.append(dict(d, up=probe(d.get("port"))))
+    # Only check consoles assigned to this lab. A PC or an unbuilt device
+    # doesn't have a console and must not count as offline.
+    devs = [dict(d, port=d["port"] if type(d.get("port")) is int and 0 < d["port"] <= 65535 else 0)
+            for d in st["devices"]]
+    ports = list(dict.fromkeys(d["port"] for d in devs if d["port"]))
+    ready = dict(zip(ports, STATUS_WORKERS.map(probe, ports)))
+    for device in devs:
+        device["up"] = ready.get(device["port"], False)
     up = sum(1 for d in devs if d["up"])
-    return {"built": True, "topo": st.get("topo", ""), "devices": devs, "up": up,
+    return {"built": True, "built_at": st.get("built_at"), "injected": bool(st.get("injected")),
+            "topo": st.get("topo", ""), "devices": devs, "up": up,
             "total": sum(1 for d in devs if d.get("port"))}
 
 
@@ -600,6 +796,64 @@ def console(port, cmds, ready_timeout=25, command_timeout=30):
             return outs
         finally:
             c.close()
+
+
+def interface_status(lab, device, *, with_stp=False, expected_state=None):
+    """Take one read-only sample of this lab device's wired interfaces."""
+    target = next((d for d in lab["devices"] if d["name"] == device), None)
+    if not target or not MODELS.get(target["model"], {}).get("console"):
+        return {"ok": False, "error": "请选择当前拓扑中有控制台的设备"}
+    state = read_state(lab["id"]) or {}
+    port = state.get("ports", {}).get(device)
+    if type(port) is not int or not 0 < port <= 65535:
+        return {"ok": False, "error": "没有可用的控制台映射，请先搭建实验"}
+    commands = ["display interface brief"]
+    switch = target["model"] in ("S3700", "S5700")
+    if with_stp and switch:
+        commands.append("display stp brief")
+    try:
+        with device_lock(port):
+            if terminal_ws.is_active(port):
+                return {"ok": False, "busy": True, "error": "终端正在使用该设备，已跳过采集"}
+            if expected_state is not None:
+                current = read_state(lab["id"]) or {}
+                if (current.get("built_at") != expected_state.get("built_at")
+                        or current.get("ports", {}).get(device) != expected_state.get("ports", {}).get(device)
+                        or current.get("ports", {}).get(device) != port):
+                    return {"ok": False, "error": "控制台映射已改变，请刷新"}
+            output = console(port, commands, ready_timeout=10, command_timeout=15)
+    except Exception as exc:
+        return {"ok": False, "error": f"{device} 读取接口失败，{exc}"}
+    ports = studio.interface_sample(target["model"], output[0][1]) if output else {}
+    if not ports:
+        return {"ok": False, "error": "未读到以太网接口，请在终端核实 display interface brief 的回显"}
+    if len(output) > 1:
+        for name, row in studio.spanning_tree_sample(target["model"], output[1][1]).items():
+            if name in ports:
+                ports[name].update(row)
+    return {"ok": True, "at": time.time(), "device": device, "ports": ports}
+
+
+def sample_interfaces(lab, devices):
+    """Read only the requested devices from one immutable lab mapping."""
+    if not isinstance(devices, list) or not 1 <= len(devices) <= studio.MAX_DEVICES:
+        return {"ok": False, "error": "请选择要采集的设备"}
+    allowed = {d["name"] for d in lab["devices"] if MODELS.get(d["model"], {}).get("console")}
+    if any(not isinstance(name, str) or name not in allowed for name in devices):
+        return {"ok": False, "error": "采集范围中包含无控制台或不属于当前实验的设备"}
+    state = read_state(lab["id"])
+    if not state:
+        return {"ok": False, "error": "请先搭建实验"}
+    names = list(dict.fromkeys(devices))
+
+    def collect(name):
+        return interface_status(lab, name, with_stp=True, expected_state=state)
+
+    results = dict(zip(names, INTERFACE_WORKERS.map(collect, names)))
+    current = read_state(lab["id"]) or {}
+    if current.get("built_at") != state.get("built_at") or current.get("ports") != state.get("ports"):
+        return {"ok": False, "error": "采集期间工程已变更，请刷新后重新采集"}
+    return {"ok": True, "built_at": state.get("built_at"), "samples": results}
 
 
 def hist_path(lab_id):
@@ -626,7 +880,8 @@ def record_hist(lab_id, entries):
 
 def check_retry_policy(check):
     command = str(check.get("cmd", "")).lower().strip()
-    is_peer = any(token in command for token in ("ospf peer", "bgp peer", "bfd session"))
+    is_peer = any(token in command for token in ("ospf peer", "bgp peer", "bgp vpnv4 all peer",
+                                                 "mpls ldp session", "bfd session", "display vrrp"))
     is_reachability = command.startswith(("ping ", "tracert "))
     default_attempts = 4 if is_peer else 3 if is_reachability else 1
     try:
@@ -664,6 +919,13 @@ def _check_expectations(cmd, output, check):
     if lines and re.sub(r"^(?:<[^>]+>|\[[^\]]+\])", "", lines[0].strip()).strip() == cmd:
         lines.pop(0)
     body = "\n".join(lines)
+    # An absence is evidence only after the positive checks identify a valid table.
+    if check.get("absent"):
+        if not check.get("expect") or CMD_BAD.search(body):
+            return False, "未读到有效的检查结果"
+        unexpected = [str(x) for x in check["absent"] if _expected_in_output(body, x)]
+        if unexpected:
+            return False, "不应出现：" + " / ".join(unexpected)
     if "expect_any" in check:
         choices = check["expect_any"]
         if any(_expected_in_output(body, x) for x in choices):
@@ -675,8 +937,12 @@ def _check_expectations(cmd, output, check):
     if cmd.lower() == "display nat session all" and len(exp) > 1:
         # 源、目的和转换后地址须来自同一条会话。
         records = re.split(r"(?im)(?=^[ \t]*Protocol[ \t]*:)", body)
+    elif check.get("same_line") or (cmd.lower() == "display vrrp brief" and len(exp) > 1):
+        records = body.splitlines() or [""]
     missing = min(([x for x in exp if not _expected_in_output(row, x)] for row in records), key=len)
     if not exp or missing:
+        if check.get("same_line"):
+            return False, "同一行应包含：" + " / ".join(map(str, exp))
         return False, "期望包含：" + " / ".join(map(str, missing))
     return True, ""
 
@@ -685,7 +951,9 @@ def run_checks(lab, step, record=True, source="check"):
     st = read_state(lab["id"])
     if not st:
         return {"ok": False, "error": "环境还没搭，先点「一键搭建」"}
-    if lab.get("mode") == "troubleshoot" and lab.get("inject") and not st.get("injected"):
+    if record and lab.get("mode") == "timed":
+        return _timed_check(lab, step, st)
+    if source != "baseline" and lab.get("mode") == "troubleshoot" and lab.get("inject") and not st.get("injected"):
         injected = inject_lab(lab)
         if not injected.get("ok"):
             return {"ok": False, "error": injected.get("error", "故障注入失败"),
@@ -750,6 +1018,10 @@ def run_checks(lab, step, record=True, source="check"):
             prog = read_progress(lab["id"])
             if step["id"] not in prog["done"]:
                 prog["done"].append(step["id"])
+            if step.get("transient") and st.get("built_at") and source == "check":
+                if not isinstance(prog.get("observed"), dict):
+                    prog["observed"] = {}
+                prog["observed"][step["id"]] = st["built_at"]
             write_json(progress_path(lab["id"]), prog)
     return {"ok": ok, "results": results}
 
@@ -981,11 +1253,14 @@ def autoplay(lab_id):
                 job["error"] = f"第 {i+1} 步「{step['title']}」的检查点没过"
                 return
 
-        lab["verified"] = {"at": time.time(), "ok": True}
+        verified = {"at": time.time(), "ok": True}
         for folder in (LABS_DIR, GEN_DIR):
             p = os.path.join(folder, lab["id"] + ".json")
             if os.path.exists(p):
-                write_json(p, lab)
+                # Keep the source definition, including the other training modes.
+                original = read_json(p, None)
+                if isinstance(original, dict):
+                    write_json(p, dict(original, verified=verified))
                 break
         job["state"] = "done"
         job["log"].append("全部通过，这个实验可以发给别人做了")
@@ -995,7 +1270,10 @@ def autoplay(lab_id):
 
 
 def start_autoplay(lab_id):
-    if not get_lab(lab_id):
+    lab = get_lab(lab_id)
+    if lab and lab.get("mode") in ("timed", "troubleshoot"):
+        return {"ok": False, "state": "failed", "error": "请在分步练习模式下试跑"}
+    if not lab:
         return {"state": "failed", "stage": "build", "log": [], "results": [],
                 "ready": 0, "total": 0, "error": "没有这个实验"}
     with JOBS_LOCK:
@@ -1013,8 +1291,9 @@ def discover_ports(lab):
     if not st:
         return {"ok": False, "error": "还没搭环境"}
     found = []
-    for port in list(range(2000, 2100)):
-        if not probe(port, 0.08):
+    taken = sibling_ports(lab)
+    for port in range(2000, 2100):
+        if port in taken or not probe(port, 0.08):
             continue
         name = ""
         try:
@@ -1414,6 +1693,7 @@ def arm_calibrate():
 
 def _click_start(offset=None):
     import ctypes
+    from ctypes import wintypes
     u = ctypes.windll.user32
     win = _visible_ensp_window() or _ensp_hwnd(restore=True)
     if not win:
@@ -1436,9 +1716,19 @@ def _click_start(offset=None):
     dx, dy = int(offset[0]), int(offset[1])
     ok_fg = _activate(hwnd)
     time.sleep(0.3)
+    rect = wintypes.RECT()
+    if not ok_fg or not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return {"ok": False, "error": "无法激活 eNSP 主窗口，请手动点启动"}
+    left, top = rect.left, rect.top
     x, y = left + dx, top + dy
+    if abs(rect.right - left - w) > 24 or abs(rect.bottom - top - h) > 24 or _root_at(wintypes.POINT(x, y)) != hwnd:
+        return {"ok": False, "error": "eNSP 工具栏被遮挡或窗口尺寸改变，请手动点启动"}
     u.SetCursorPos(x, y)
     time.sleep(0.15)
+    cursor = wintypes.POINT()
+    if (not u.GetCursorPos(ctypes.byref(cursor)) or (cursor.x, cursor.y) != (x, y)
+            or _root_at(cursor) != hwnd or u.GetForegroundWindow() != hwnd):
+        return {"ok": False, "error": "鼠标位置或活动窗口已改变，请手动点启动"}
     u.mouse_event(0x0002, 0, 0, 0, 0)
     u.mouse_event(0x0004, 0, 0, 0, 0)
     return {"ok": True, "clicked": [x, y], "offset": [dx, dy],
@@ -1699,14 +1989,17 @@ def save_topology_lab(payload):
     lab = studio.build_sandbox_lab(payload, existing)
     with lab_lock(lab["id"]):
         write_json(resource_path(GEN_DIR, lab["id"]), lab)
-        if existing and existing.get("id") == lab["id"]:
+        preserved = bool(existing and existing.get("id") == lab["id"]
+                         and studio.topology_hash(existing) == studio.topology_hash(lab))
+        if existing and existing.get("id") == lab["id"] and not preserved:
             for path in (state_path(lab["id"]),
                          resource_path(WORK_DIR, lab["id"], ".topo")):
                 try:
                     os.remove(path)
                 except (OSError, ValueError):
                     pass
-    return {"ok": True, "lab": public_lab(lab)}
+    return {"ok": True, "lab": public_lab(lab), "sameTopology": preserved,
+            "mappingRetained": preserved and bool(read_state(lab["id"]))}
 
 
 def build_diag_prompt(lab, step, snap, diff=None):
@@ -1908,7 +2201,12 @@ QUIZ_DIR = os.path.join(BASE, "quiz")
 def review_data():
     from collections import Counter
     hdir = HIST_DIR
-    lab_title = {l["id"]: l["title"] for l in list_labs()}
+    library = list_labs()
+    lab_title = {l["id"]: l["title"] for l in library}
+    for item in library:
+        for mode, lid in item["modes"].items():
+            if mode != "practice":
+                lab_title[lid] = get_lab(lid)["title"]
     checks, grades, quiz = [], [], []
     if os.path.isdir(hdir):
         for fn in os.listdir(hdir):
@@ -1929,7 +2227,8 @@ def review_data():
     by_cat = Counter((lab_title.get(e.get("lab"), "") or e.get("lab", "")) for e in checks)
     scores = [g.get("score", 0) for g in grades]
     adaptive = build_review_plan(checks, grades, quiz, lab_title)
-    trouble = [lab["id"] for lab in list_labs() if lab.get("mode") == "troubleshoot"]
+    trouble = [lab["id"] for lab in library if lab.get("mode") == "troubleshoot"]
+    trouble.extend(lab["modes"]["troubleshoot"] for lab in library if lab["modes"])
     return {
         "ok": True,
         "attempts": len(grades),
@@ -2020,8 +2319,13 @@ def course_data(track=None):
         for lid in s.get("labs", []):
             lab = get_lab(lid)
             g = grades.get(lid)
+            if lab and lab.get("modes"):
+                # Practice and timed cover the same tasks. Keep both attempts in history.
+                g = max((grades.get(k) for k in (lid, lab["modes"]["timed"]) if grades.get(k)),
+                        key=lambda item: item["score"], default=None)
             labs.append({
                 "id": lid, "title": (lab or {}).get("title", lid),
+                "level": (lab or {}).get("level", ""),
                 "score": g["score"] if g else None,
                 "done": bool(g and g.get("score", 0) >= 60),
             })
@@ -2096,9 +2400,9 @@ def _chat_messages(data):
             if step.get("apply"):
                 ctx.append("这一步的标准配置（做完后应该达成的命令）：\n" +
                            json.dumps(step["apply"], ensure_ascii=False))
-            h3 = (step.get("hints") or [None, None, None])[2]
-            if h3:
-                ctx.append("第三级提示里的完整命令：\n" + str(h3)[:800])
+            hints = step.get("hints") or []
+            if len(hints) >= 3 and hints[2]:
+                ctx.append("第三级提示里的完整命令：\n" + str(hints[2])[:800])
         st = read_state(lab["id"])
         if st and st.get("devices"):
             snap = []
@@ -2210,7 +2514,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "请刷新页面后重试"}, 403)
             return self.send_json({"ok": True, **_public_ai_status()})
         if path == "/api/topology/capabilities":
-            return self.send_json({"ok": True, "models": studio.capabilities()})
+            return self.send_json({"ok": True, "models": studio.capabilities(),
+                                   "maxDevices": studio.MAX_DEVICES, "maxLinks": studio.MAX_LINKS})
         m = re.fullmatch(r"/api/lab/([^/]+)/snapshots", path)
         if m:
             lab = get_lab(m.group(1))
@@ -2240,6 +2545,8 @@ class Handler(BaseHTTPRequestHandler):
             lab = get_lab(m.group(1))
             if not lab:
                 return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
+            if lab.get("mode") == "timed":
+                return self.send_json({"ok": False, "error": "请切换到练习模式导出实验"}, 400)
             metas = studio.list_snapshots(WORK_DIR, lab["id"])
             snapshots = []
             for meta in metas:
@@ -2263,11 +2570,7 @@ class Handler(BaseHTTPRequestHandler):
             lab = get_lab(m.group(1))
             if not lab:
                 return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
-            prog = read_json(progress_path(lab["id"]), {"done": [], "spent": {}})
-            if not isinstance(prog, dict):
-                prog = {"done": [], "spent": {}}
-            if not isinstance(prog.get("done"), list):
-                prog["done"] = []
+            prog = read_progress(lab["id"])
             return self.send_json({"ok": True, "lab": public_lab(lab), "progress": prog})
         if path == "/api/labs":
             return self.send_json({"ok": True, "labs": list_labs(),
@@ -2353,10 +2656,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": False, "error": str(e)}, 400)
         parts = path.strip("/").split("/")
 
+        if path in ("/api/chat", "/api/chat/stream") and (get_lab(data.get("lab_id")) or {}).get("mode") == "timed":
+            return self.send_json({"ok": False, "error": "模拟考期间暂停实验助教"}, 400)
         if path == "/api/chat":
             return self.handle_chat(data)
         if path == "/api/chat/stream":
             return self.handle_chat_stream(data)
+
+        if path == "/api/topology/validate":
+            report = studio.inspect_topology(data.get("devices"), data.get("links"))
+            if report["ok"] and data.get("arrange") is True:
+                layout(report["devices"], report["links"], arrange=True)
+            return self.send_json(report)
 
         if path == "/api/topology/save":
             try:
@@ -2412,6 +2723,8 @@ class Handler(BaseHTTPRequestHandler):
             lab = get_lab(m.group(1))
             if not lab:
                 return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
+            if lab.get("mode") == "timed":
+                return self.send_json({"ok": False, "error": "模拟考不支持恢复快照"}, 400)
             if data.get("confirm") is not True:
                 return self.send_json({"ok": False, "error": "恢复快照需要明确确认"}, 400)
             try:
@@ -2540,12 +2853,20 @@ class Handler(BaseHTTPRequestHandler):
             if not lab:
                 return self.send_json({"ok": False, "error": "没有这个实验"}, 404)
             action = parts[3] if len(parts) > 3 else ""
+            if action == "interfaces":
+                if "devices" in data:
+                    return self.send_json(sample_interfaces(lab, data["devices"]))
+                return self.send_json(interface_status(lab, data.get("device")))
             if action == "build":
                 with lab_lock(lab["id"]):
-                    st, opened = build(lab)
+                    try:
+                        st, opened = build(lab)
+                    except ValueError as exc:
+                        return self.send_json({"ok": False, "error": str(exc)}, 400)
                     active = get_lab(lab["id"]) or lab
-                return self.send_json({"ok": True, "opened": opened,
-                                       "lab": public_lab(active), **st})
+                # The saved state uses lab for the ID. The UI needs the full active lab here.
+                return self.send_json({**st, "ok": True, "opened": opened,
+                                       "lab": public_lab(active), "progress": read_progress(lab["id"])})
             if action == "reset":
                 with lab_lock(lab["id"]):
                     try:
@@ -2568,6 +2889,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, **start_all_devices(
                     lab_id=lab["id"], wait=data.get("wait", True),
                     click=data.get("click", False), timeout=wait_t)})
+            if action == "begin":
+                return self.send_json(start_attempt(lab))
             if action == "grade":
                 return self.send_json(grade(lab))
             if action == "autoplay":
@@ -2603,6 +2926,8 @@ class Handler(BaseHTTPRequestHandler):
                     JOBS.pop(lab["id"], None)
                 return self.send_json({"ok": True})
             if action == "step" and len(parts) >= 6:
+                if lab.get("mode") == "timed" and parts[5] != "check":
+                    return self.send_json({"ok": False, "error": "模拟考只允许独立配置与分步检查"}, 400)
                 step = next((s for s in lab["steps"] if s["id"] == parts[4]), None)
                 if not step:
                     return self.send_json({"ok": False, "error": "没有这一步"}, 404)
